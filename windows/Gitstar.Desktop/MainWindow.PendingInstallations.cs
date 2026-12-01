@@ -68,17 +68,18 @@ public partial class MainWindow
                 targetsChanged = true;
             }
         }
+        var remaining = pendingInstallations.Select(TransferFor).ToHashSet();
         foreach (var item in removed)
         {
             pendingInstallationMessages.Remove(item.Id);
             unavailablePendingPackages.Remove(item.Id);
-            var state = TransferFor(PendingRelease(item), true);
-            if (!state.Active && pendingInstallations.All(current => current.Package.Repository != item.Package.Repository || current.Package.ReleaseId != item.Package.ReleaseId))
+            var state = TransferFor(item);
+            if (!state.Active && !remaining.Contains(state))
                 state.Finish("");
         }
         if (removed.Count > 0 || targetsChanged) SavePendingInstallations();
         if (removed.Count > 0) RefreshPendingInstallationRows();
-        foreach(var entry in pendingInstallations){var transfer=TransferFor(PendingRelease(entry),true);if(!transfer.Active&&!transfer.NeedsDetection)transfer.Finish("继续安装");}
+        foreach(var transfer in remaining)if(!transfer.Active&&!transfer.NeedsDetection)transfer.Finish("继续安装");
         UpdatePendingDownloadBadge();
     }
 
@@ -97,12 +98,22 @@ public partial class MainWindow
         return FindPackageRelease(package)
             ??new(package.ReleaseId,package.Repository,package.Tag,package.Tag,"",package.Prerelease,package.Published,"https://github.com/"+package.Repository+"/releases",[new(0,package.AssetName,package.Size,"","sha256:"+package.Sha256)]);
     }
+    private TransferState TransferFor(PendingInstallation item)
+    {
+        var release=PendingRelease(item);
+        if(item.NewInstall!=null)return TransferFor(release,true);
+        var binding=PendingInstallationRules.CurrentBinding(item,settings.Bindings,installed)??item.Binding;
+        var app=InstalledVersion.Find(installed,binding.AppId)??item.App;
+        return TransferFor(release,true,app,binding);
+    }
     private Card? PendingCard(PendingInstallation item)
     {
         var binding=PendingInstallationRules.CurrentBinding(item,settings.Bindings,installed);
         var app=PendingInstallationRules.CurrentApp(item,settings.Bindings,installed);
         if(binding==null||app==null||app.VersionNeedsReview||app.Portable!=item.App.Portable)return null;
-        var release=PendingRelease(item);return new(){Release=release,Update=new(app,binding,release,release.Assets.FirstOrDefault(asset=>asset.Name==item.Package.AssetName)),Transfer=TransferFor(release,true)};
+        var release=PendingRelease(item);
+        var update=new UpdateCandidate(app,binding,release,release.Assets.FirstOrDefault(asset=>asset.Name==item.Package.AssetName)){TargetVersion=item.TargetVersion};
+        return new(){Release=release,Update=update,Transfer=TransferFor(update)};
     }
 
     private async Task ContinuePendingInstallation(PendingInstallation item)

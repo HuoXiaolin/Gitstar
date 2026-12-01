@@ -21,6 +21,25 @@ internal static class PendingInstallationChecks
         check(!PendingInstallationRules.Installed(item,[binding],[moved],true),"a higher version in another installation location cannot complete the original pending update");
         var newBinding=binding.Snapshot();newBinding.AppId="new-msi-guid";
         check(PendingInstallationRules.Installed(item,[newBinding],[updated with{Id=newBinding.AppId}],true),"MSI identity changes preserve pending-update resolution through the same executable path");
+        var beforePathDiscovery=PendingInstallationRules.Create(package,app with{Location="",ExecutablePath=""},
+            new Binding{AppId=app.Id,Repository=binding.Repository});
+        var verified=updated with{Id=newBinding.AppId};
+        check(!PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified],true),
+            "an unrelated installation cannot complete a legacy pending entry by repository and version alone");
+        newBinding.AliasIds=[app.Id];
+        check(PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified],true)
+            && !PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified],false),
+            "a verified fresh installation completes a pathless legacy pending entry through the migrated registration alias");
+        check(!PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified with{VersionNeedsReview=true}],true)
+            && !PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified with{Version="1.0.0"}],true),
+            "a migrated registration still needs a confirmed executable at or above the pending target");
+        check(!PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified,app],true)
+            && !PendingInstallationRules.Installed(beforePathDiscovery,[newBinding],[verified with{ExecutablePath=moved.ExecutablePath}],true),
+            "a live original record or a different executable path blocks alias-based completion");
+        var anotherBinding=newBinding.Snapshot();anotherBinding.AppId="second-installation";anotherBinding.ExecutablePath=moved.ExecutablePath;
+        check(!PendingInstallationRules.Installed(beforePathDiscovery,[newBinding,anotherBinding],[verified,moved with{Id=anotherBinding.AppId}],true)
+            && !PendingInstallationRules.Installed(beforePathDiscovery with{App=beforePathDiscovery.App with{Location=@"D:\Different"}},[newBinding],[verified],true),
+            "ambiguous aliases and a known different installation folder cannot clear an old pending entry");
         check(!PendingInstallationRules.Installed(item,[],[],true),"temporarily missing or unbound software keeps its pending record for repair");
         Release R(long id,string tag,bool beta=false,bool latest=false,string? repo=null)=>new(id,repo??binding.Repository,tag,"","",beta,now.AddDays(1),"",[]){IsLatest=latest};
         check(PendingInstallationRules.Superseded(item,[R(11,"v3.0.0")]),"a verified newer eligible release expires the older installation entry");

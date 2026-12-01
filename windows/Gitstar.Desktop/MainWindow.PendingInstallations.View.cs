@@ -91,7 +91,8 @@ public partial class MainWindow
         var confirmed=smokeMode&&pendingDeleteSmokeConfirm!=null?pendingDeleteSmokeConfirm():DialogMessage.Show(form,$"从待处理列表中删除所选 {selected.Length} 项？\n\n安装包文件会保留，可在“任务 → 安装包管理”中继续安装或删除文件。\n\n"+string.Join("\n",selected.Take(8).Select(item=>item.App.Name+" · "+item.Package.Tag)),"删除所选待处理项",MessageBoxButton.OKCancel)==MessageBoxResult.OK;
         if(!confirmed||account!=PackagesKey||exit||quitting)return;
         var removed=PendingInstallationRules.RemoveSelected(pendingInstallations,selected.Select(item=>item.Id),pendingInstallationBusy);
-        foreach(var item in removed){selectedPendingInstallations.Remove(item.Id);pendingInstallationMessages.Remove(item.Id);unavailablePendingPackages.Remove(item.Id);var state=TransferFor(PendingRelease(item),true);if(!state.Active)state.Finish("安装包已保存");}
+        var remaining=pendingInstallations.Select(TransferFor).ToHashSet();
+        foreach(var item in removed){selectedPendingInstallations.Remove(item.Id);pendingInstallationMessages.Remove(item.Id);unavailablePendingPackages.Remove(item.Id);var state=TransferFor(item);if(!state.Active&&!remaining.Contains(state))state.Finish("安装包已保存");}
         SavePendingInstallations();RefreshPendingInstallationRows();UpdatePendingDownloadBadge();model.Status=$"已删除 {removed.Length} 项下载待办，安装包文件已保留。";
     }
 }

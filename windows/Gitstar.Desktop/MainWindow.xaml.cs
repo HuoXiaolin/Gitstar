@@ -30,9 +30,21 @@ public partial class MainWindow : Window
     private readonly SharedWork<List<InstalledApp>> matchedScans=new();
     private readonly CancellationTokenSource scanLifetime=new();
     private List<UpdateCandidate> updates=[];
-    private readonly Dictionary<string,TransferState> transfers=new(StringComparer.OrdinalIgnoreCase);
-    private string TransferKey(Release release,bool install)=>$"{settings.Account}/{release.Repository}/{release.Id}/{install}";
-    private TransferState TransferFor(Release release,bool install) {var key=TransferKey(release,install);if(!transfers.TryGetValue(key,out var transfer))transfers[key]=transfer=new();return transfer;}
+    private readonly record struct TransferId(string Account,string Repository,long ReleaseId,bool Install,string Installation,
+        string TagPrefix,string AssetPattern,bool IncludePrerelease);
+    private readonly Dictionary<TransferId,TransferState> transfers=new();
+    private TransferState TransferFor(Release release,bool install,InstalledApp? app=null,Binding? binding=null)
+    {
+        var path=binding?.ExecutablePath;
+        if(string.IsNullOrEmpty(path))path=app?.ExecutablePath;
+        var installation=!string.IsNullOrEmpty(path)?"file:"+path:app!=null?"app:"+app.Id:"";
+        var key=new TransferId(settings.Account.ToUpperInvariant(),release.Repository.ToUpperInvariant(),release.Id,install,
+            installation.ToUpperInvariant(),binding?.TagPrefix??"",binding?.AssetPattern??"",binding?.IncludePrerelease??false);
+        if(!transfers.TryGetValue(key,out var transfer))transfers[key]=transfer=new();
+        return transfer;
+    }
+    private TransferState TransferFor(UpdateCandidate update)=>TransferFor(update.Release,true,update.App,update.Binding);
+    private void FinishVerifiedUpdate(TransferState state)=>state.Finish(updates.Any(update=>ReferenceEquals(TransferFor(update),state))?"":"已更新");
     private readonly List<Operation> operations;
     private readonly Forms.NotifyIcon tray;
     private readonly DispatcherTimer timer=new() {Interval=TimeSpan.FromMinutes(5)};
@@ -142,8 +154,11 @@ public partial class MainWindow : Window
     }
     private void PruneTransfers()
     {
-        var retained=releases.SelectMany(r=>new[]{TransferKey(r,false),TransferKey(r,true)}).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach(var key in transfers.Where(p=>!p.Value.Active && !p.Value.NeedsDetection && !retained.Contains(p.Key)).Select(p=>p.Key).ToArray())transfers.Remove(key);
+        var account=settings.Account.ToUpperInvariant();
+        var retained=releases.Select(release=>(release.Repository.ToUpperInvariant(),release.Id))
+            .Concat(pendingInstallations.Select(item=>(item.Package.Repository.ToUpperInvariant(),item.Package.ReleaseId))).ToHashSet();
+        foreach(var key in transfers.Where(p=>!p.Value.Active && !p.Value.NeedsDetection && (p.Key.Account!=account
+            || !retained.Contains((p.Key.Repository,p.Key.ReleaseId)))).Select(p=>p.Key).ToArray())transfers.Remove(key);
     }
     private void AccountLabel(){ConfigureApiCache();model.Account=settings.Account.Length==0?"登录 GitHub":settings.Account;ResetNoticeAccount();}
     private void RebuildGroups(bool refresh=true)
@@ -181,7 +196,15 @@ public partial class MainWindow : Window
         }
         if(tray!=null){tray.Text=$"Gitstar · {updates.Count} 个软件可更新";var old=tray.Icon;tray.Icon=TrayBadge.Create(updates.Count>0);old?.Dispose();}
         ReconcilePendingInstallations();
-        foreach(var update in updates){var state=TransferFor(update.Release,true);if(!state.Active&&state.Label=="已安装并关联"&&pendingInstallations.All(item=>item.Package.ReleaseId!=update.Release.Id||!item.Package.Repository.Equals(update.Release.Repository,StringComparison.OrdinalIgnoreCase)))state.Finish("");}
+        foreach(var update in updates)
+        {
+            var state=TransferFor(update);
+            if(!state.Active && state.Label is "已更新" or "已安装并关联")
+            {
+                state.Finish("");
+                state.Detail="";
+            }
+        }
     }
     private void Display()
     {
@@ -197,7 +220,7 @@ public partial class MainWindow : Window
         var metadata=repositories.ToDictionary(r=>r.FullName,r=>r.Metadata,StringComparer.OrdinalIgnoreCase);
         var repositoryTimes=repositories.ToDictionary(r=>r.FullName,r=>r.Updated,StringComparer.OrdinalIgnoreCase);
         var githubFollowed=FollowLists.GitHub(repositories).ToHashSet(StringComparer.OrdinalIgnoreCase);var localFollowed=FollowLists.Local(repositories,settings.ExtraRepositories,settings.HiddenRepositories).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        IEnumerable<Card> cards=localPage?updates.Select(u=>new Card {Release=u.Release,Update=u,Metadata=metadata.GetValueOrDefault(u.Release.Repository)??new(),Transfer=TransferFor(u.Release,true)}):releases.Select(r=>new Card {Release=r,Metadata=metadata.GetValueOrDefault(r.Repository)??new(),RepositoryUpdated=repositoryTimes.GetValueOrDefault(r.Repository),ShowRepositoryUpdated=settings.RecentSort==UpdateSort.RepositoryUpdated,FollowSource=githubFollowed.Contains(r.Repository)?"GitHub 关注":"本地关注"});
+        IEnumerable<Card> cards=localPage?updates.Select(u=>new Card {Release=u.Release,Update=u,Metadata=metadata.GetValueOrDefault(u.Release.Repository)??new()}):releases.Select(r=>new Card {Release=r,Metadata=metadata.GetValueOrDefault(r.Repository)??new(),RepositoryUpdated=repositoryTimes.GetValueOrDefault(r.Repository),ShowRepositoryUpdated=settings.RecentSort==UpdateSort.RepositoryUpdated,FollowSource=githubFollowed.Contains(r.Repository)?"GitHub 关注":"本地关注"});
         if(!localPage&&recentCacheCleared)cards=[];
         cards=cards.Where(c=>channel==1 || (channel==2?c.Release.Prerelease:!c.Release.Prerelease));
         if(!localPage)cards=cards.Where(c=>FollowLists.IsVisible(settings,c.Repository));
@@ -208,7 +231,7 @@ public partial class MainWindow : Window
         cards=cards.Where(c=>(c.Title+" "+c.Repository+" "+c.Version).Contains(search,StringComparison.OrdinalIgnoreCase));
         if(!localPage)cards=cards.GroupBy(c=>c.Repository,StringComparer.OrdinalIgnoreCase).Select(g=>{var selectedRelease=Rules.SelectRelease(g.Select(c=>c.Release),new Binding{IncludePrerelease=channel!=0})!;return g.First(c=>ReferenceEquals(c.Release,selectedRelease));});
         var selected=model.Cards.Where(c=>c.IsSelected).Select(c=>(c.Repository,c.Release.Id)).Concat(backgroundSelections).ToHashSet();
-        var desired=Card.Order(cards).ToList();foreach(var card in desired){card.Transfer=TransferFor(card.Release,localPage);card.IsSpecial=SpecialFollows.Contains(settings,card.Repository);card.IsSelected=model.SelectionMode&&selected.Contains((card.Repository,card.Release.Id));}Card.Reconcile(model.Cards,desired);
+        var desired=Card.Order(cards).ToList();foreach(var card in desired){card.Transfer=card.Update is {} update?TransferFor(update):TransferFor(card.Release,false);card.IsSpecial=SpecialFollows.Contains(settings,card.Repository);card.IsSelected=model.SelectionMode&&selected.Contains((card.Repository,card.Release.Id));}Card.Reconcile(model.Cards,desired);
         backgroundSelections.Clear();
         var now=DateTimeOffset.UtcNow;
         model.CountCaption=localPage?"本机待更新软件":"最近 7 天更新";
@@ -368,9 +391,7 @@ public partial class MainWindow : Window
             var target = item.TargetVersion;
             if (actual != null && PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh))
             {
-                var otherUpdate = updates.Any(update => update.Release.Id == item.Package.ReleaseId
-                    && update.Release.Repository.Equals(item.Package.Repository, StringComparison.OrdinalIgnoreCase));
-                state.Finish(otherUpdate ? "" : "已更新");
+                FinishVerifiedUpdate(state);
                 state.Detail = "检测到已安装版本：" + actual.Version;
                 model.Status = card.Title + " 已核对安装版本 " + actual.Version;
                 Display();

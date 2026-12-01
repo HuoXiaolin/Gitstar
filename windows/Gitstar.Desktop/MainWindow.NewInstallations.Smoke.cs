@@ -45,8 +45,11 @@ public partial class MainWindow
         RememberPackageSelection(mixed,DownloadPurpose.Save,[betaAsset,companion]);var stableDefault=false;
         await ChoosePackage(new(){Release=mixed},(_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(1,[mixed])),_=>Task.FromResult<Release?>(mixed),(_,_)=>Task.FromResult<Release?>(null),null,(form,_,files,_,_)=>{stableDefault=files.SelectedItems.Cast<string>().Any(file=>file.StartsWith(stableAsset.Name+" "))&&!files.SelectedItems.Cast<string>().Any(file=>file.StartsWith(betaAsset.Name+" "));form.Close();});
         var betaApp=app with{Version=betaVersion};var betaBinding=new Binding{Repository=release.Repository,AppId=app.Id,ExecutablePath=program};settings.Bindings=[betaBinding];installed=[betaApp];installedFresh=true;releases=[mixed];
-        var betaPackage=packages[0] with{Tag=mixed.Tag,AssetName=betaAsset.Name,ReleaseId=mixed.Id};pendingInstallations=[PendingInstallationRules.Create(betaPackage,betaApp,betaBinding)];TransferFor(mixed,true).Finish("继续安装");PlanUpdates();
-        var oldPendingCleared=pendingInstallations.Count==0&&updates.Count==1&&updates[0].Asset?.Name==stableAsset.Name&&TransferFor(mixed,true).Label=="";
+        var betaPackage=packages[0] with{Tag=mixed.Tag,AssetName=betaAsset.Name,ReleaseId=mixed.Id};
+        pendingInstallations=[PendingInstallationRules.Create(betaPackage,betaApp,betaBinding)];
+        var betaTransfer=TransferFor(pendingInstallations[0]);betaTransfer.Finish("继续安装");PlanUpdates();
+        var oldPendingCleared=pendingInstallations.Count==0&&updates.Count==1&&updates[0].Asset?.Name==stableAsset.Name
+            &&ReferenceEquals(betaTransfer,TransferFor(updates[0]))&&betaTransfer.Label=="";
         installed=[app with{Version="0.6.67"}];PlanUpdates();var finalStableComplete=updates.Count==0;
         var passed=defaultSave&&multi&&checkboxVisible&&association&&preserved&&restartRetains&&oldPendingCleared&&finalStableComplete&&stableDefault;
         File.WriteAllText(Path.ChangeExtension(path,".recent-install.json"),JsonSerializer.Serialize(new{Passed=passed,DefaultOnlySaves=defaultSave,MultiFileDownloadsInstallOnlyChosenFile=multi,InstallChoiceAlwaysVisible=checkboxVisible,AutomaticBindingUsesActualInstalledPath=association,UnconfirmedInstallRemainsPending=preserved,RestartRetainsSourceAndBaseline=restartRetains,InstalledPreviewPendingClearedAndStableInstallerRecommended=oldPendingCleared,InstalledStableHasNoUpdateReminder=finalStableComplete,RememberedPreviewReplacedByStableDefault=stableDefault,RealInstallerStarted=false}));

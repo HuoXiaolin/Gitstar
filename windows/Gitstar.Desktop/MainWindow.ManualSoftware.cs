@@ -22,7 +22,7 @@ public partial class MainWindow
         var advanced=f.Advanced("软件信息与可选设置");TextBox name=null!,version=null!,location=null!,prefix=null!,pattern=null!;CheckBox beta=null!;
         f.Into(advanced,()=>{name=f.Text("软件名称（自动读取，可修改）");version=f.Text("当前版本（自动读取，识别不到可留空）");location=f.Text("软件目录（自动读取）");location.IsReadOnly=true;prefix=f.Text("版本标签前缀（多产品仓库可选）");pattern=f.Text("安装包文件名包含（可选）");beta=f.Check("包含测试版");});
         InstalledApp? detected=null;var filling=false;var repoEdited=false;
-        AddRepositorySearch(f,repo,()=>repo.Text,value=>repo.Text=value,()=>detected?.Name??search.Text);
+        AddRepositorySearch(f,repo,()=>repo.Text,value=>repo.Text=value,()=>detected?.Name??search.Text,()=>detected);
         repo.AddHandler(TextBox.TextChangedEvent,new TextChangedEventHandler((_,_)=>{if(!filling)repoEdited=true;}));
         void Apply(InstalledApp app){detected=app;filling=true;try{
             executable.Text=app.ExecutablePath;executable.ToolTip=app.ExecutablePath;name.Text=app.Name;version.Text=app.Version=="未知"?"":app.Version;location.Text=app.Location;

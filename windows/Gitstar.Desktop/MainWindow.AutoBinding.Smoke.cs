@@ -113,11 +113,13 @@ public partial class MainWindow
                 var namesSearched = new List<string>();
                 var pending = new TaskCompletionSource<GitHubClient.RepositorySearchPage>(TaskCreationOptions.RunContinuationsAsynchronously);
                 CancellationToken pendingToken = default;
+                var updated = new DateTimeOffset(2026, 11, 20, 10, 25, 0, TimeSpan.Zero);
                 batchSearchSmoke = (query, token) =>
                 {
                     namesSearched.Add(query);
                     if (query == original.Name) return Task.FromResult(new GitHubClient.RepositorySearchPage(
-                        [new("example/sync-app", "跨平台同步工具", false), new("example/sync-fork", "其他候选", false)], 2, false));
+                        [new("example/sync-app", "跨平台同步工具", false) { Metadata = new(1234, "", updated) },
+                         new("example/sync-fork", "其他候选", false) { Metadata = new(0) }], 2, false));
                     if (query != unmatched.Name) throw new IOException("Unexpected software search: " + query);
                     pendingToken = token;
                     return pending.Task;
@@ -139,6 +141,30 @@ public partial class MainWindow
                 rowCandidates.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 var opensCandidatesWithoutSearch = picker.Popup.IsOpen && namesSearched.Count == 2
                     && Candidates().SequenceEqual(new[] { "example/sync-app", "example/sync-fork" });
+                var candidateRows = picker.Results.Items.OfType<ListBoxItem>().ToArray();
+                var labels = candidateRows.Select(System.Windows.Automation.AutomationProperties.GetName).ToArray();
+                var factLabels = labels.Length == 2 && labels[0].Contains("1,234 Stars") && labels[0].Contains("2026-11-20")
+                    && labels[0].Contains("匹配度") && labels[1].Contains("0 Stars") && labels[1].Contains("更新 —");
+                var panel = (FrameworkElement)picker.Popup.Child;
+                panel.UpdateLayout();
+                static bool Fits(TextBlock line)
+                {
+                    var text = new FormattedText(line.Text, System.Globalization.CultureInfo.CurrentCulture, line.FlowDirection,
+                        new Typeface(line.FontFamily, line.FontStyle, line.FontWeight, line.FontStretch), line.FontSize,
+                        line.Foreground, VisualTreeHelper.GetDpi(line).PixelsPerDip);
+                    return line.ActualWidth >= text.Width - 1;
+                }
+                var candidateFactsFit = candidateRows.All(candidate =>
+                {
+                    var body = (StackPanel)candidate.Content;
+                    var heading = (Grid)body.Children[0];
+                    return heading.Children.OfType<TextBlock>().All(Fits) && Fits((TextBlock)body.Children[1]);
+                });
+                var candidateImage = new RenderTargetBitmap((int)panel.ActualWidth, (int)panel.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                candidateImage.Render(panel);
+                var candidateEncoder = new PngBitmapEncoder();
+                candidateEncoder.Frames.Add(BitmapFrame.Create(candidateImage));
+                using (var output = File.Create(Path.ChangeExtension(path, ".candidates.png"))) candidateEncoder.Save(output);
                 Press(Key.Enter, batchInput);
                 var enterNeedsHighlight = original.AwaitingRepositoryChoice && !save.IsEnabled;
                 Press(Key.Down, batchInput);
@@ -146,6 +172,7 @@ public partial class MainWindow
                 var chosenOnly = original.Repository == "example/sync-app" && !original.AwaitingRepositoryChoice
                     && duplicate.AwaitingRepositoryChoice && unmatched.AwaitingRepositoryChoice && save.IsEnabled
                     && Equals(save.Content, "关联已确认（1）") && settings.Bindings.Count == 0;
+                var selectedBasis = original.Reason.StartsWith("匹配度 ", StringComparison.Ordinal) && original.Reason.Contains("仓库名");
 
                 batch.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 pending.SetResult(new([new("example/late", "", false)], 1, false));
@@ -228,6 +255,7 @@ public partial class MainWindow
                     EmptyBatchDisabled = emptyBatchDisabled, CheckedNamesOnly = checkedNamesOnly, PreservesSelections = preservesSelections,
                     RequiresChoice = requiresChoice, ResultsArriveEarly = resultsArriveEarly,
                     OpensCandidatesWithoutSearch = opensCandidatesWithoutSearch, EnterNeedsHighlight = enterNeedsHighlight,
+                    CandidateFactsVisible = factLabels, CandidateFactsFit = candidateFactsFit, SelectedMatchBasis = selectedBasis,
                     ChosenOnly = chosenOnly, CancellationPreservesResults = cancellationPreservesResults, StopAtLimit = stopAtLimit,
                     ResumeAlreadySearched = resumeAlreadySearched, BatchActionFits = batchActionFits,
                     SimplifiedLookup = simplifiedLookup, ExecutableLookup = executableLookup,
@@ -238,6 +266,7 @@ public partial class MainWindow
                     && choseRemote && failure && direct && fallback && escaped && empty && stableRows && validCount && toggled
                     && emptyAddressBlocksSave && rowActionFits && emptyBatchDisabled && checkedNamesOnly && preservesSelections
                     && requiresChoice && resultsArriveEarly && opensCandidatesWithoutSearch && enterNeedsHighlight && chosenOnly
+                    && factLabels && candidateFactsFit && selectedBasis
                     && cancellationPreservesResults && stopAtLimit && resumeAlreadySearched && batchActionFits
                     && simplifiedLookup && executableLookup && fallbackNeedsChoice && fallbackManualSelection))
                     throw new IOException("Batch repository interaction did not pass");

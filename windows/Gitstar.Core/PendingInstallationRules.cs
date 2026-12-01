@@ -41,9 +41,29 @@ public static class PendingInstallationRules
     public static Binding? CurrentBinding(PendingInstallation item,IEnumerable<Binding> bindings,IEnumerable<InstalledApp> apps)
     {
         var path=PathKey(ProgramPath(item));
-        return bindings.FirstOrDefault(binding=>binding.Repository.Equals(item.Package.Repository,StringComparison.OrdinalIgnoreCase)&&binding.TagPrefix==item.Binding.TagPrefix&&binding.AssetPattern==item.Binding.AssetPattern&&binding.IncludePrerelease==item.Binding.IncludePrerelease
-            &&(path.Length>0?PathKey(binding.ExecutablePath.Length>0?binding.ExecutablePath:InstalledVersion.Find(apps,binding.AppId)?.ExecutablePath??"")==path
-                :binding.AppId.Equals(item.App.Id,StringComparison.OrdinalIgnoreCase)));
+        var compatible=bindings.Where(binding=>binding.Repository.Equals(item.Package.Repository,StringComparison.OrdinalIgnoreCase)
+            && binding.TagPrefix==item.Binding.TagPrefix && binding.AssetPattern==item.Binding.AssetPattern
+            && binding.IncludePrerelease==item.Binding.IncludePrerelease).ToArray();
+        if(path.Length>0)
+            return compatible.FirstOrDefault(binding=>PathKey(binding.ExecutablePath.Length>0
+                ?binding.ExecutablePath:InstalledVersion.Find(apps,binding.AppId)?.ExecutablePath??"")==path);
+
+        var original=compatible.FirstOrDefault(binding=>binding.AppId.Equals(item.App.Id,StringComparison.OrdinalIgnoreCase));
+        if(original!=null)return original;
+
+        // Older pending items can predate executable discovery. Use the old registration ID
+        // retained by identity reconciliation and require one verified current installation.
+        var all=apps.ToArray();
+        if(all.Any(app=>app.Id.Equals(item.App.Id,StringComparison.OrdinalIgnoreCase)))return null;
+        var folder=PathKey(item.Binding.AppLocation.Length>0?item.Binding.AppLocation:item.App.Location);
+        var migrated=compatible.Where(binding=>binding.AliasIds.Contains(item.App.Id,StringComparer.OrdinalIgnoreCase))
+            .Where(binding=>{
+                var app=InstalledVersion.Find(all,binding.AppId);
+                if(app==null || !HasVerifiedExecutable(app) || app.Portable!=item.App.Portable)return false;
+                if(binding.ExecutablePath.Length>0 && PathKey(binding.ExecutablePath)!=PathKey(app.ExecutablePath))return false;
+                return folder.Length==0 || PathKey(Path.GetDirectoryName(app.ExecutablePath)??"")==folder;
+            }).Take(2).ToArray();
+        return migrated.Length==1?migrated[0]:null;
     }
     public static InstalledApp? CurrentApp(PendingInstallation item,IEnumerable<Binding> bindings,IEnumerable<InstalledApp> apps)
     {
@@ -53,10 +73,12 @@ public static class PendingInstallationRules
     public static bool Installed(PendingInstallation item,IEnumerable<Binding> bindings,IEnumerable<InstalledApp> apps,bool fresh)
     {
         if(!fresh)return false;
-        var app=CurrentApp(item,bindings,apps);if(app==null||app.VersionNeedsReview||app.ExecutablePath.Length==0||app.VersionSource.StartsWith("注册表",StringComparison.Ordinal))return false;
+        var app=CurrentApp(item,bindings,apps);if(app==null||!HasVerifiedExecutable(app))return false;
         var expected=PathKey(ProgramPath(item));if(expected.Length>0&&PathKey(app.ExecutablePath)!=expected)return false;
         return Rules.CompareVersions(app.Version,item.TargetVersion) is >=0;
     }
+    private static bool HasVerifiedExecutable(InstalledApp app)=>!app.VersionNeedsReview && app.ExecutablePath.Length>0
+        && !app.VersionSource.StartsWith("注册表",StringComparison.Ordinal);
     public static bool Superseded(PendingInstallation item,IEnumerable<Release> freshReleases)
     {
         var latest=Rules.SelectRelease(freshReleases.Where(release=>release.Repository.Equals(item.Package.Repository,StringComparison.OrdinalIgnoreCase)),item.Binding);

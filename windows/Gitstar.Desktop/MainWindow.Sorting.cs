@@ -58,6 +58,21 @@ public partial class MainWindow
         SortFilter.SelectedIndex=1;var sortDoesNotChangeVersion=model.Cards.Single().Release.Tag==betaOnly;
         ChannelFilter.SelectedIndex=0;
         if(stable!="v13.2.4"||installedTarget!=stable||!alreadyCurrent||combined!=beta.Tag||betaOnly!=beta.Tag||!sortDoesNotChangeVersion)throw new IOException("Release selection UI regression");
-        File.WriteAllText(Path.ChangeExtension(path,".selection.json"),JsonSerializer.Serialize(new{Stable=stable,LocalUpdateTarget=installedTarget,AlreadyCurrentNotOffered=alreadyCurrent,Combined=combined,Testing=betaOnly,SortDoesNotChangeVersion=sortDoesNotChangeVersion,CacheReloaded=true}));
+
+        var current=installed.Single() with{ExecutablePath=Path.Combine(store.Root,"current","grafana.exe")};
+        var separate=current with{Id="grafana-separate",Version="13.2.3",ExecutablePath=Path.Combine(store.Root,"separate","grafana.exe")};
+        var obsolete=current with{Id="grafana-old-registration",Version="13.2.3",ExecutablePath="",VersionNeedsReview=true};
+        installed=[current,separate,obsolete];
+        settings.Bindings=installed.Select(app=>new Binding{AppId=app.Id,Repository=main.Repository,ExecutablePath=app.ExecutablePath}).ToList();
+        PlanUpdates();Page(true);
+        var completed=TransferFor(main,true,current,settings.Bindings[0]);FinishVerifiedUpdate(completed);
+        var onlySeparateOffered=model.Count=="1 个可更新"&&model.Cards.Count==1&&model.Cards[0].Update?.App.Id==separate.Id;
+        var pending=model.Cards.Single().Transfer;
+        var separateStatus=completed.Label=="已更新"&&pending.Label.Length==0&&!ReferenceEquals(completed,pending);
+        pending.Finish("已更新");PlanUpdates();Display();
+        var staleStatusCleared=model.Cards.Single().Transfer.Label.Length==0;
+        if(!onlySeparateOffered||!separateStatus||!staleStatusCleared)throw new IOException("Installation-specific update status regression");
+        Page(false);
+        File.WriteAllText(Path.ChangeExtension(path,".selection.json"),JsonSerializer.Serialize(new{Stable=stable,LocalUpdateTarget=installedTarget,AlreadyCurrentNotOffered=alreadyCurrent,Combined=combined,Testing=betaOnly,SortDoesNotChangeVersion=sortDoesNotChangeVersion,CacheReloaded=true,OnlySeparateOlderCopyOffered=onlySeparateOffered,SeparateTransferStatus=separateStatus,StaleCompletedStatusCleared=staleStatusCleared}));
     }
 }

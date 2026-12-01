@@ -5,7 +5,7 @@ namespace Gitstar.Desktop;
 
 public static partial class WindowsServices
 {
-    internal record RegisteredProgram(InstalledApp App,string Icon="",string Uninstall="");
+    internal record RegisteredProgram(InstalledApp App,string Icon="",string Uninstall="",string MsiProductCode="");
     internal static bool IsSystemComponent(object? value)=>value switch{
         int number=>number==1,
         long number=>number==1,
@@ -29,7 +29,8 @@ public static partial class WindowsServices
                     var icon=entry?.GetValue("DisplayIcon") as string??"";var candidate=ProgramPath(icon);
                     if(warning!=null&&candidate.StartsWith(@"\\",StringComparison.Ordinal)){warning("网络主程序位置暂不自动核对。");candidate="";}
                     if(candidate.Length>0&&(!File.Exists(candidate)||candidate.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||Regex.IsMatch(Path.GetFileNameWithoutExtension(candidate),@"^(unins|uninstall|setup|update|crash|helper|rundll)",RegexOptions.IgnoreCase)))candidate="";
-                    list.Add(new(new($"{hive}/{view}/{key}",name,entry?.GetValue("DisplayVersion") as string??"未知",entry?.GetValue("InstallLocation") as string??"",RepositoryHint:hint,ExecutablePath:candidate),icon,entry?.GetValue("UninstallString") as string??""));
+                    var msiProduct=entry?.GetValue("WindowsInstaller") is 1 && Guid.TryParse(key,out var product)?product.ToString("B"):"";
+                    list.Add(new(new($"{hive}/{view}/{key}",name,entry?.GetValue("DisplayVersion") as string??"未知",entry?.GetValue("InstallLocation") as string??"",RepositoryHint:hint,ExecutablePath:candidate),icon,entry?.GetValue("UninstallString") as string??"",msiProduct));
                 }catch(Exception ex)when(ex is System.Security.SecurityException or IOException or UnauthorizedAccessException){warning?.Invoke("部分软件安装登记无法读取："+ex.Message);}
             }catch(Exception ex)when(ex is System.Security.SecurityException or IOException or UnauthorizedAccessException){warning?.Invoke("部分安装登记范围无法读取："+ex.Message);}
         }
@@ -69,7 +70,7 @@ public static partial class WindowsServices
             var app=preferred.Length==1?record.App with{ExecutablePath=preferred[0]}:record.App;
             var locations=(matches??[]).Select(binding=>binding.AppLocation).Where(path=>path.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if(app.Location.Length==0&&locations.Length==1)app=app with{Location=locations[0]};
-            list.Add(ApplyConfirmedVersion(NoteOtherRunningCopies(DetectVersion(app,record.Icon,record.Uninstall,cache),running??[]),matches??[]));
+            list.Add(ApplyConfirmedVersion(NoteOtherRunningCopies(DetectVersion(record with{App=app},cache,ct),running??[]),matches??[]));
         }
         return MergeInstallRecords(list);
     }
@@ -78,28 +79,46 @@ public static partial class WindowsServices
         var match=Regex.Match(Environment.ExpandEnvironmentVariables(command.Trim()),"^(?:\"(?<path>[^\"]+\\.exe)\"|(?<path>.+?\\.exe)(?:,|\\s|$))",RegexOptions.IgnoreCase);
         var path=match.Groups["path"].Value;return Path.IsPathFullyQualified(path)?path:"";
     }
-    private static InstalledApp DetectVersion(InstalledApp app,string icon,string uninstall,Dictionary<string,ProgramVersion?> cache)
+    private static InstalledApp DetectVersion(RegisteredProgram record,Dictionary<string,ProgramVersion?> cache,CancellationToken ct)
     {
+        var app=record.App;
         if(app.ExecutablePath.Length>0&&!File.Exists(app.ExecutablePath))return app with{Version="未知",VersionSource="指定安装位置的主程序不存在或无法访问，请核对路径",RegisteredVersion=app.RegisteredVersion.Length>0?app.RegisteredVersion:app.Version,VersionNeedsReview=true};
-        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);var preferred=app.ExecutablePath.Length>0?app.ExecutablePath:ProgramPath(icon);
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);var preferred=app.ExecutablePath.Length>0?app.ExecutablePath:ProgramPath(record.Icon);
         if(preferred.Length>0)paths.Add(preferred);
         var location=Environment.ExpandEnvironmentVariables(app.Location.Trim().Trim('"'));
-        var folders=new[]{location,Path.GetDirectoryName(ProgramPath(uninstall))??"",Path.GetDirectoryName(preferred)??""}.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
+        var folders=new[]{location,Path.GetDirectoryName(ProgramPath(record.Uninstall))??"",Path.GetDirectoryName(preferred)??""}.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
         foreach(var folder in folders){
             var full=Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
             if(full.Equals(Environment.GetFolderPath(Environment.SpecialFolder.System),StringComparison.OrdinalIgnoreCase)||full.Equals(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),StringComparison.OrdinalIgnoreCase)||full.Equals(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),StringComparison.OrdinalIgnoreCase))continue;
             try{foreach(var file in Directory.EnumerateFiles(full,"*.exe",SearchOption.TopDirectoryOnly).Take(100))paths.Add(file);}catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){}
         }
-        foreach(var path in paths){
-            if(cache.ContainsKey(path))continue;
-            try{if(!File.Exists(path)){cache[path]=null;continue;}var info=FileVersionInfo.GetVersionInfo(path);cache[path]=ReadApplicationVersion(new(path,info.ProductName??"",info.FileDescription??"",info.ProductVersion??"",info.FileVersion??""));}
-            catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){cache[path]=null;}
-        }
         var declared=app.Portable?app.Version:app.RegisteredVersion.Length>0?app.RegisteredVersion:app.Version;
         var iconIsProgram=preferred.Length>0 && !preferred.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
-        var evidence=InstalledVersion.Resolve(app.Name,declared,paths.Select(p=>cache.GetValueOrDefault(p)).OfType<ProgramVersion>(),preferred,app.ExecutablePath.Length>0 || iconIsProgram);
-        if(evidence.Path.Length==0 && location.Length>0 && !Directory.Exists(location))evidence=new("未知","登记安装路径已失效，需确认当前主程序",""){NeedsReview=true};
-        else if(evidence.Path.Length==0&&app.ExecutablePath.Length>0)evidence=new("未知","原安装位置的主程序缺失或无法读取版本，需核对路径",""){NeedsReview=true};
+        VersionEvidence ResolvePaths()
+        {
+            foreach(var path in paths){
+                ct.ThrowIfCancellationRequested();
+                if(cache.ContainsKey(path))continue;
+                try{if(!File.Exists(path)){cache[path]=null;continue;}var info=FileVersionInfo.GetVersionInfo(path);cache[path]=ReadApplicationVersion(new(path,info.ProductName??"",info.FileDescription??"",info.ProductVersion??"",info.FileVersion??""));}
+                catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){cache[path]=null;}
+            }
+            return InstalledVersion.Resolve(app.Name,declared,paths.Select(path=>cache.GetValueOrDefault(path)).OfType<ProgramVersion>(),preferred,app.ExecutablePath.Length>0 || iconIsProgram);
+        }
+
+        var evidence=ResolvePaths();
+        if(evidence.Path.Length==0 && app.ExecutablePath.Length==0 && !app.Portable && record.MsiProductCode.Length>0)
+        {
+            var state=MsiQueryProductState(record.MsiProductCode);
+            if(state==MsiInstallState.Installed)
+            {
+                paths.UnionWith(MsiInstalledExecutables(record.MsiProductCode,ct));
+                evidence=ResolvePaths();
+            }
+            else if(state is MsiInstallState.Unknown or MsiInstallState.Absent or MsiInstallState.Advertised)
+                evidence=new("未知","当前用户下未找到可用的 MSI 安装，请核对安装位置",""){NeedsReview=true};
+        }
+        if(!evidence.NeedsReview && evidence.Path.Length==0 && location.Length>0 && !Directory.Exists(location))evidence=new("未知","登记安装路径已失效，需确认当前主程序",""){NeedsReview=true};
+        else if(!evidence.NeedsReview && evidence.Path.Length==0&&app.ExecutablePath.Length>0)evidence=new("未知","原安装位置的主程序缺失或无法读取版本，需核对路径",""){NeedsReview=true};
         return app with{Version=evidence.Version,ExecutablePath=evidence.Path,VersionSource=evidence.Source,RegisteredVersion=declared,VersionDetails=evidence.Details,VersionNeedsReview=evidence.NeedsReview};
     }
     private static List<InstalledApp> MergeInstallRecords(IEnumerable<InstalledApp> source)

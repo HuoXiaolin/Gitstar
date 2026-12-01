@@ -33,7 +33,10 @@ if(args.FirstOrDefault()=="--inspect-installed-identity"){
     var known=System.Text.Json.JsonSerializer.Deserialize<List<InstalledApp>>(document.RootElement.GetProperty("Apps"))!;
     var before=settings.Bindings.Count;var detected=WindowsServices.ScanMatched(settings.Bindings,settings.PortableApps,known);
     var repair=InstalledIdentity.Reconcile(settings,detected,known);
-    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{Before=before,After=settings.Bindings.Count,repair.Migrated,repair.Merged,Programs=settings.Bindings.Select(binding=>new{binding.Repository,App=InstalledVersion.Find(repair.Apps,binding.AppId)?.Name,Version=InstalledVersion.Find(repair.Apps,binding.AppId)?.Version,NeedsReview=InstalledVersion.Find(repair.Apps,binding.AppId)?.VersionNeedsReview,Details=InstalledVersion.Find(repair.Apps,binding.AppId)?.VersionDetails,ProgramPath=binding.ExecutablePath,HasProgramPath=binding.ExecutablePath.Length>0,binding.Disabled})}));return;
+    var pending=document.RootElement.TryGetProperty("Pending",out var entries)
+        ?System.Text.Json.JsonSerializer.Deserialize<List<PendingInstallation>>(entries)??[]:[];
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{Before=before,After=settings.Bindings.Count,repair.Migrated,repair.Merged,Programs=settings.Bindings.Select(binding=>new{binding.Repository,App=InstalledVersion.Find(repair.Apps,binding.AppId)?.Name,Version=InstalledVersion.Find(repair.Apps,binding.AppId)?.Version,NeedsReview=InstalledVersion.Find(repair.Apps,binding.AppId)?.VersionNeedsReview,Details=InstalledVersion.Find(repair.Apps,binding.AppId)?.VersionDetails,ProgramPath=binding.ExecutablePath,HasProgramPath=binding.ExecutablePath.Length>0,binding.Disabled}),
+        Pending=pending.Select(item=>new{item.Package.Repository,item.Package.AssetName,item.TargetVersion,Installed=PendingInstallationRules.Installed(item,settings.Bindings,repair.Apps,true)})}));return;
 }
 if(args.FirstOrDefault()=="--inspect-git-auth"){
     var repository=args[1];GitHubClient.Validate(repository);using var db=new LocalStore();using var client=new GitHubClient(db.Get("settings",new Settings()));client.Token=CredentialStorage.Load(db).AccessToken;if(client.Token.Length==0)throw new IOException("应用没有已保存的登录授权。");

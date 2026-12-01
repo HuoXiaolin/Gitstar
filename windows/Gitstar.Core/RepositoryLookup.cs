@@ -2,6 +2,8 @@ using System.Text.RegularExpressions;
 
 namespace Gitstar.Core;
 
+public record RepositoryMatch(int? Score, string Reason);
+
 public static class RepositoryLookup
 {
     private const string Architecture = @"(?<![\p{L}\p{N}])(?:x86[-_]64|x64|x86|amd64|arm64|aarch64|win32|win64|(?:32|64)[ -]?(?:bit|位))(?![\p{L}\p{N}])";
@@ -47,11 +49,54 @@ public static class RepositoryLookup
     public static string[] SoftwareSearchQueries(InstalledApp app)
     {
         var name = Spaces.Replace(app.Name.Trim(), " ");
-        var path = app.ExecutablePath.Trim().Trim('"');
-        var leafName = path[(path.LastIndexOfAny(['\\', '/', ':']) + 1)..];
-        var executable = leafName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? leafName[..^4] : "";
+        var executable = ExecutableName(app);
         return new[] { name, SimplifySoftwareName(name, app), executable, SimplifySoftwareName(executable, app) }
             .Where(CanSearch).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static string ExecutableName(InstalledApp app)
+    {
+        var path = app.ExecutablePath.Trim().Trim('"');
+        var leafName = path[(path.LastIndexOfAny(['\\', '/', ':']) + 1)..];
+        return leafName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? leafName[..^4] : "";
+    }
+
+    public static RepositoryMatch MatchCandidate(Repository repo, InstalledApp? app, string query)
+    {
+        if (app != null && repo.FullName.Equals(app.RepositoryHint, StringComparison.OrdinalIgnoreCase))
+            return new(100, "与软件登记的 GitHub 地址一致");
+        if (app == null && repo.FullName.Equals(Address(query), StringComparison.OrdinalIgnoreCase))
+            return new(100, "与输入的仓库地址一致");
+
+        var name = app == null ? query.Trim() : SimplifySoftwareName(app.Name.Trim(), app);
+        var executable = app == null ? "" : SimplifySoftwareName(ExecutableName(app), app);
+        var slug = SearchText.Normalize(repo.FullName[(repo.FullName.IndexOf('/') + 1)..]);
+        var nameKey = SearchText.Normalize(name);
+        var executableKey = SearchText.Normalize(executable);
+        if (nameKey.Length == 0 && executableKey.Length == 0) return new(null, "输入软件名或关键词后计算");
+
+        const int exactName = 95, exactExecutable = 90;
+        var nameScore = NameMatch(slug, nameKey, exactName);
+        var executableScore = NameMatch(slug, executableKey, exactExecutable);
+        var label = app == null ? "关键词" : "软件名";
+        if (nameScore == exactName) return new(nameScore, label + "与仓库名一致");
+        if (executableScore == exactExecutable) return new(executableScore, "主程序名与仓库名一致");
+        if (IsProjectMention(repo, name)) return new(82, "项目简介以" + label + "开头");
+        if (nameKey.Length >= 4 && repo.Description.Contains(name, StringComparison.OrdinalIgnoreCase) && Math.Max(nameScore, executableScore) < 55)
+            return new(55, "项目简介包含" + label);
+        if (nameScore > 0 && nameScore >= executableScore) return new(nameScore, label + "与仓库名相近");
+        if (executableScore > 0) return new(executableScore, "主程序名与仓库名相近");
+        return new(0, "没有找到相关的名称或简介");
+    }
+
+    private static int NameMatch(string slug, string name, int exact)
+    {
+        if (name.Length == 0) return 0;
+        if (slug == name) return exact;
+        if (Math.Min(slug.Length, name.Length) < 3) return 0;
+        if (slug.StartsWith(name, StringComparison.Ordinal) || name.StartsWith(slug, StringComparison.Ordinal)) return exact - 20;
+        if (slug.Contains(name, StringComparison.Ordinal) || name.Contains(slug, StringComparison.Ordinal)) return exact - 30;
+        return SearchText.Score(slug, name) > 0 ? exact - 55 : 0;
     }
 
     private static string SimplifySoftwareName(string name, InstalledApp app)

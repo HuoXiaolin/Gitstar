@@ -64,7 +64,7 @@ internal sealed class BatchRepositoryPicker
                 && ItemsControl.ContainerFromElement(results, source) is ListBoxItem { Tag: Repository repo })
             {
                 e.Handled = true;
-                Choose(repo.FullName, "已选择仓库");
+                Choose(repo);
             }
         };
         table.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
@@ -153,7 +153,7 @@ internal sealed class BatchRepositoryPicker
             e.Handled = true;
             if (editor == input && results.SelectedItem is ListBoxItem { Tag: Repository repo })
             {
-                Choose(repo.FullName, "已选择仓库");
+                Choose(repo);
                 return;
             }
             if (!ReferenceEquals(row, item) || !popup.IsOpen) Open(input, item);
@@ -176,7 +176,7 @@ internal sealed class BatchRepositoryPicker
             input.DataContextChanged += EditorReused;
             input.LostKeyboardFocus += EditorLostFocus;
             popup.PlacementTarget = (UIElement?)VisualTreeHelper.GetParent(input) ?? input;
-            popup.Width = Math.Min(640, Math.Max(200, ((FrameworkElement)popup.PlacementTarget).ActualWidth));
+            popup.Width = Math.Clamp(((FrameworkElement)popup.PlacementTarget).ActualWidth, 280, 640);
         }
         CancelSearch();
         if (item.VisibleBatchSearchPage is { Items.Count: > 0 } page) Render(item.Name, page, batch: true);
@@ -191,29 +191,15 @@ internal sealed class BatchRepositoryPicker
         var known = suggestions
             ? row!.Choices.Select(name => local.FirstOrDefault(repo => repo.FullName.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? new Repository(name, "", false))
             : RepositoryLookup.Filter(local, query.Length == 0 ? row?.Name ?? "" : query, 8);
-        var online = page?.Items.Select(repo => (Repo: repo, Source: "GitHub")) ?? [];
-        var choices = (batch ? online : known.Select(repo => (Repo: repo, Source: "本机")).Concat(online))
-            .DistinctBy(candidate => candidate.Repo.FullName, StringComparer.OrdinalIgnoreCase).Take(30).ToArray();
+        var choices = RepositorySearchResults.Rank(batch ? [] : known, page?.Items ?? [],
+            row?.App, query, 30);
         results.Items.Clear();
-        foreach (var (repo, source) in choices)
-        {
-            var body = new StackPanel();
-            body.Children.Add(Line(repo.FullName + "  ·  " + source + (repo.Private ? " · 私有" : ""), 13, "Ink"));
-            if (repo.Description.Length > 0) body.Children.Add(Line(repo.Description, 12, "Muted"));
-            results.Items.Add(new ListBoxItem { Tag = repo, Content = body, Padding = new Thickness(8, 5, 8, 5), ToolTip = repo.FullName + "\n" + repo.Description });
-        }
+        foreach (var candidate in choices) results.Items.Add(RepositorySearchResults.Row(candidate));
         results.Visibility = choices.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         status.Text = page != null && page.Items.Count == 0 ? "GitHub 未找到匹配，可更换关键词或粘贴地址。"
             : choices.Length == 0 ? "本机没有候选，按回车搜索 GitHub。"
             : page?.Incomplete == true ? "GitHub 返回了部分结果，可缩小关键词继续搜索。"
             : "点击候选或按 ↓、回车选中仓库。";
-    }
-
-    private static TextBlock Line(string text, int size, string color)
-    {
-        var line = new TextBlock { Text = text, FontSize = size, TextTrimming = TextTrimming.CharacterEllipsis };
-        line.SetResourceReference(TextBlock.ForegroundProperty, color);
-        return line;
     }
 
     private async Task SearchAsync()
@@ -245,6 +231,13 @@ internal sealed class BatchRepositoryPicker
         {
             if (request == search) request = null;
         }
+    }
+
+    private void Choose(Repository repo)
+    {
+        if (row == null || editor == null) return;
+        var match = RepositoryLookup.MatchCandidate(repo, row.App, editor.Text);
+        Choose(repo.FullName, RepositorySearchResults.MatchLabel(match) + " · " + match.Reason);
     }
 
     private void Choose(string address, string basis)

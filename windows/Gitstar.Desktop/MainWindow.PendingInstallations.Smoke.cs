@@ -18,7 +18,8 @@ public partial class MainWindow
             var app=new InstalledApp("fixture/"+name,name,"1.0.0",Path.Combine(store.Root,"apps",name),portable,ExecutablePath:Path.Combine(store.Root,"apps",name,name+".exe"),VersionSource:"程序产品版本");
             var binding=new Binding{AppId=app.Id,Repository=repo,ExecutablePath=app.ExecutablePath};settings.Bindings.Add(binding);installed.Add(app);
             var asset=new Asset(portable?2:1,name+"-x64.exe",bytes.Length,"","sha256:"+hash);var release=new Release(portable?2:1,repo,"v2.0.0",name,"",false,DateTimeOffset.UtcNow,"",[asset]);releases.Add(release);
-            return new(){Release=release,Update=new(app,binding,release,asset),Transfer=TransferFor(release,true)};
+            var update=new UpdateCandidate(app,binding,release,asset);
+            return new(){Release=release,Update=update,Transfer=TransferFor(update)};
         }
         var first=Make("example/editor","Editor",false);var second=Make("example/portable","Portable",true);
         foreach(var card in new[]{first,second}){var asset=card.Release.Assets.Single();var file=Path.Combine(root,asset.Name);File.WriteAllBytes(file,bytes);await RecordPackage(card.Release,asset,file,root,CancellationToken.None);AddPendingInstallation(card,card.Release,file);}

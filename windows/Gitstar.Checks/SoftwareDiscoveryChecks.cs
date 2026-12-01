@@ -25,5 +25,22 @@ internal static class SoftwareDiscoveryChecks
         check(!WindowsServices.ScanInventory([new(registered)],[],[registered],[],false).Single().Portable,"discovered installed app does not override registered update mode");
         check(WindowsServices.ScanInventory([new(registered)],[],[registered with{Portable=true}],[],false).Single().Portable,"explicit portable update choice survives subsequent registry scans");
         check(WindowsServices.ScanInventory([new(registered)],[],[registered with{Portable=true},registered with{Id="discovered/editor"}],[],false).Single().Portable,"duplicate discovered path cannot erase an explicit portable update choice");
+        var msiProduct=Guid.NewGuid().ToString("B");
+        var oldRegistration=new InstalledApp("registered/obsolete","Editor","1.2.3","");
+        var unavailable=WindowsServices.ScanInventory([new(oldRegistration,MsiProductCode:msiProduct)],[],[],[],false).Single();
+        check(unavailable.VersionNeedsReview&&unavailable.Version=="未知"&&unavailable.RegisteredVersion=="1.2.3",
+            "an unverifiable MSI registration retains its recorded version for review without offering an update");
+        var ordinary=WindowsServices.ScanInventory([new(oldRegistration)],[],[],[],false).Single();
+        check(!ordinary.VersionNeedsReview&&ordinary.Version=="1.2.3","ordinary installations retain the registry version fallback");
+        var withFile=WindowsServices.ScanInventory([new(registered,MsiProductCode:msiProduct)],[],[],[],false).Single();
+        check(withFile.ExecutablePath==main&&!withFile.VersionNeedsReview,"a confirmed main executable remains authoritative even without usable MSI metadata");
+        var componentFile=Path.Combine(app,"EditorCore.dll");File.Copy(main,componentFile);
+        check(WindowsServices.MsiComponentExecutable(main,"CHANGE~1.EXE|Renamed.exe",true)==main,"an MSI executable key file uses its registered installed name");
+        check(WindowsServices.MsiComponentExecutable(componentFile,"EDITOR~1.EXE|Editor.exe",false)==main
+            && WindowsServices.MsiComponentExecutable(app,"Editor.exe",false)==main,
+            "MSI executable discovery follows declared sibling files and directory key paths");
+        check(WindowsServices.MsiComponentExecutable(componentFile,@"..\Other\Hidden.exe",false)==""
+            && WindowsServices.MsiComponentExecutable(Path.Combine(app,"Missing.dll"),"Editor.exe",false)=="",
+            "MSI metadata is limited to existing files in the verified component directory");
     }
 }

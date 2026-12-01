@@ -93,7 +93,7 @@ public partial class MainWindow
         var software=f.Select("本机软件",choices.Select(a=>a.Name+" · "+a.Version+" · "+(a.ExecutablePath.Length>0?a.ExecutablePath:a.Location.Length>0?a.Location:a.Id)),index);
         var updateMode=f.Select("更新方式",["便携软件：下载后替换程序文件","安装版软件：下载后运行安装器"],known.Portable?0:1);
         var repo=f.Text("GitHub 仓库地址或 owner/repo",binding.Repository);var executable=f.Text("主程序 EXE 路径",binding.ExecutablePath);var beta=f.Check("包含测试版",binding.IncludePrerelease);var advanced=f.Advanced("版本来源与高级匹配");TextBox prefix=null!,pattern=null!,confirmed=null!;f.Into(advanced,()=>{prefix=f.Text("版本标签前缀",binding.TagPrefix);pattern=f.Text("安装包文件名包含",binding.AssetPattern);confirmed=f.Text("应用关于页版本（可选，文件属性不准确时填写）",binding.ConfirmedVersion);f.Label("保留停止检查与暂停设置；更换软件、仓库或标签前缀后清除旧忽略版本。优先读取程序版本，手动确认绑定当前 EXE 的 SHA-256，文件或位置改变后失效。");});
-        AddRepositorySearch(f,repo,()=>repo.Text,value=>repo.Text=value,()=>known.Name);
+        AddRepositorySearch(f,repo,()=>repo.Text,value=>repo.Text=value,()=>known.Name,()=>known);
         (string Version,string Path,string Hash)? confirmation=null;
         executable.TextChanged+=(_,_)=>{confirmed.Text="";confirmation=null;};
         confirmed.TextChanged+=(_,_)=>confirmation=null;
