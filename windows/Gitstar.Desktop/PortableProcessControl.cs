@@ -6,7 +6,7 @@ internal static class PortableProcessControl
 {
     internal static readonly TimeSpan GracefulCloseTimeout=TimeSpan.FromSeconds(6);
     internal static readonly TimeSpan TerminationTimeout=TimeSpan.FromSeconds(8);
-    internal static readonly TimeSpan FileReleaseTimeout=TimeSpan.FromSeconds(6);
+    internal static readonly TimeSpan FileReleaseTimeout=TimeSpan.FromSeconds(30);
     internal static HashSet<string> Paths(PortableReplacementPlan plan)=>plan.Files.Select(file=>Path.GetFullPath(file.Target)).ToHashSet(StringComparer.OrdinalIgnoreCase);
     internal static List<Process> Find(IReadOnlySet<string> paths)
     {
@@ -20,20 +20,63 @@ internal static class PortableProcessControl
             if(process.MainModule?.FileName is not {} path||!paths.Contains(Path.GetFullPath(path)))throw new IOException("运行中的程序位置已变化，未关闭其他程序。");
             var requested=process.CloseMainWindow();
             if(requested){using var graceful=CancellationTokenSource.CreateLinkedTokenSource(ct);graceful.CancelAfter(GracefulCloseTimeout);try{await process.WaitForExitAsync(graceful.Token);}catch(OperationCanceledException)when(!ct.IsCancellationRequested){}}
-            ct.ThrowIfCancellationRequested();if(process.HasExited){await WaitForRelease(path,ct);return;}
+            ct.ThrowIfCancellationRequested();if(process.HasExited)return;
             if(!terminate)throw new IOException("软件仍在运行，请从窗口或托盘彻底退出后重试。");
             using var current=Process.GetProcessById(process.Id);
             if(current.StartTime!=started||current.MainModule?.FileName is not {} actual||!paths.Contains(Path.GetFullPath(actual)))throw new IOException("进程标识或程序位置已变化，已停止自动关闭。");
             current.Kill(entireProcessTree:false);
             using var stopping=CancellationTokenSource.CreateLinkedTokenSource(ct);stopping.CancelAfter(TerminationTimeout);try{await current.WaitForExitAsync(stopping.Token);}catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new IOException("目标软件尚未退出，文件未替换。");}
-            await WaitForRelease(path,ct);
         }catch(ArgumentException){if(!process.HasExited)throw;}
+        catch(InvalidOperationException)when(process.HasExited){}
+        catch(Win32Exception)when(process.HasExited){}
         catch(Win32Exception error){throw new IOException("无法关闭目标软件，请核对权限或手动退出后重试："+error.Message,error);}
     }
-    internal static async Task WaitForRelease(string path,CancellationToken ct)
+    internal static async Task<PortableReplacementResult> ReplaceWhenReleased(PortableReplacementPlan plan, bool keepBackup, bool automatic,
+        CancellationToken ct, Action<int,int>? progress=null, Action<string>? waiting=null, TimeSpan? timeout=null)
     {
-        var timer=Stopwatch.StartNew();while(true){ct.ThrowIfCancellationRequested();try{using var file=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None);return;}
-            catch(IOException error)when((error.HResult&0xffff) is 32 or 33){if(timer.Elapsed>FileReleaseTimeout)throw new IOException("软件已退出，但程序文件仍被占用，请稍后重试。未替换文件。",error);await Task.Delay(100,ct);}}
+        var limit=timeout??FileReleaseTimeout;
+        var paths=Paths(plan);
+        var existing=plan.Files.Where(file=>file.Exists).Select(file=>file.Target).ToArray();
+        var nextProcessCheck=TimeSpan.FromSeconds(1);
+        var timer=new Stopwatch();
+        string? blocked=null;
+        while(true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                return await Task.Run(()=>{
+                    // Check every destination before hashing or staging a multi-file package.
+                    // Check the last blocker first so a long lock does not repeat a full pass.
+                    if(blocked!=null)Probe(blocked);
+                    foreach(var path in existing){ct.ThrowIfCancellationRequested();blocked=path;Probe(path);}
+                    blocked=null;
+                    return PortableReplacement.Apply(plan,keepBackup,ct,progress);
+                },ct).ConfigureAwait(false);
+            }
+            catch(IOException error)when(PortableReplacement.IsSharingViolation(error))
+            {
+                // Apply rethrows the original sharing error only after a successful rollback.
+                // A different failure, including an incomplete rollback, must leave this loop.
+                timer.Start();
+                var name=blocked==null?"更新文件":Path.GetFileName(blocked);
+                waiting?.Invoke(name);
+                var remaining=limit-timer.Elapsed;
+                if(remaining<=TimeSpan.Zero)throw new IOException(name+" 仍被占用，已停止替换。",error);
+                if(automatic && timer.Elapsed>=nextProcessCheck)
+                {
+                    using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    deadline.CancelAfter(remaining);
+                    var running=Find(paths);
+                    try{await Task.WhenAll(running.Select(process=>Stop(process,paths,true,deadline.Token))).ConfigureAwait(false);}
+                    catch(OperationCanceledException)when(!ct.IsCancellationRequested){throw new IOException(name+" 仍被占用，已停止替换。",error);}
+                    finally{foreach(var process in running)process.Dispose();}
+                    nextProcessCheck=timer.Elapsed+TimeSpan.FromSeconds(2);
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Clamp((limit-timer.Elapsed).TotalMilliseconds,1,250)),ct).ConfigureAwait(false);
+            }
+        }
+        static void Probe(string path){using var file=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None);}
     }
     internal static int? Start(string program,IReadOnlyList<string>? arguments=null,bool headless=false)
     {

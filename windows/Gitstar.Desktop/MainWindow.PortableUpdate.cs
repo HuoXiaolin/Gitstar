@@ -10,7 +10,7 @@ public partial class MainWindow
         if(exit||quitting)return;
         var app=card.Update!.App;var program=card.Update.Binding.ExecutablePath.Length>0?card.Update.Binding.ExecutablePath:app.ExecutablePath;var folder=program.Length>0?Path.GetDirectoryName(program)??app.Location:app.Location;
         PortableReplacementPlan? plan=null;string? preparationError=null;
-        if(previewPath==null)try{plan=await Task.Run(()=>PortableReplacement.Prepare(program,package,extracted),ct);}catch(Exception error)when(error is IOException or UnauthorizedAccessException or ArgumentException){preparationError=error.Message;}
+        if(previewPath==null)try{plan=await Task.Run(()=>PortableReplacement.Prepare(program,package,extracted,allowLockedTargets:true),ct);}catch(Exception error)when(error is IOException or UnauthorizedAccessException or ArgumentException){preparationError=error.Message;}
         if(exit||quitting)return;
         var f=new Form(this,"便携软件更新",790,600);f.Label(app.Name+" · "+app.Version+" → "+card.Release.Tag);
         f.Value("当前所选文件",Path.GetFileName(package)).ToolTip=package;f.Value("替换目标",program);f.Value("更新方式","替换原位置的程序文件，保留个人配置和数据");
@@ -33,11 +33,13 @@ public partial class MainWindow
                 if(!await ClosePortableProcesses(f,plan,restart,ct))return;
                 card.Transfer.Stage("替换程序中");
                 var prepared=plan;
-                var result=await Task.Run(()=>PortableReplacement.Apply(prepared,keep,ct,(done,total)=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=false;progress.Value=total>0?100.0*done/total:0;status.Text=$"正在替换 {done} / {total} 个文件…";card.Transfer.Label=status.Text;})),ct);
+                var result=await PortableProcessControl.ReplaceWhenReleased(prepared,keep,restart,ct,
+                    (done,total)=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=false;progress.Value=total>0?100.0*done/total:0;status.Text=$"正在替换 {done} / {total} 个文件…";card.Transfer.Label=status.Text;}),
+                    name=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=true;status.Text=$"正在等待 {name} 解除占用，解锁后将自动继续…";card.Transfer.Label=status.Text;}));
                 applied=true;plan=null;
                 if(restart&&!exit&&!quitting){status.Text="文件已替换，正在启动原主程序…";PortableProcessControl.Start(prepared.Program);}
                 await ScanMatchedAsync(ct,afterChange:true);PlanUpdates();Display();var actual=InstalledVersion.Find(installed,app.Id);
-                var verified=actual!=null&&!actual.VersionNeedsReview&&Rules.CompareVersions(actual.Version,card.Update.TargetVersion) is >=0;
+                var verified=actual!=null&&!actual.VersionNeedsReview&&InstallerVersionRules.Compare(actual.Version,card.Update.TargetVersion,card.Release.Prerelease) is >=0;
                 if(verified)FinishVerifiedUpdate(card.Transfer);else card.Transfer.Finish("重新核对版本",true);
                 card.Transfer.Detail=result.Backup??"未保留旧程序备份";
                 status.Text=$"已替换 {result.Replaced} 个文件。"+(restart?"已请求启动原主程序。":"")+(verified?"已核对本机版本："+actual!.Version+"。":"文件替换完成，请核对软件版本。")+(result.Backup!=null?"\n旧程序备份："+result.Backup:"\n未保留旧程序备份。");model.Status=status.Text;

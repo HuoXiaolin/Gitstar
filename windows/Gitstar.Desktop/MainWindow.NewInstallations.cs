@@ -57,7 +57,7 @@ public partial class MainWindow
                     if(smokeMode&&newInstallLaunchSmoke!=null)await newInstallLaunchSmoke(item.Package.Path,ct);
                     else{using var process=Process.Start(new ProcessStartInfo(item.Package.Path){UseShellExecute=true})??throw new IOException("无法跟踪安装器，请完成安装后点击“核对安装”。");await process.WaitForExitAsync(ct);}
                 }
-                foreach(var delay in opening?new[]{0,2000,5000}:new[]{0}){
+                foreach(var delay in opening?InstallerRecheckDelays:new[]{0}){
                     if(delay>0){state.Stage("等待软件完成安装");await Task.Delay(delay,ct);}
                     state.Stage("检测安装结果并关联仓库");var detected=await ScanNewInstallationInventory(account,ct);if(pendingInstallations.All(entry=>entry.Id!=item.Id))return;
                     if(NewInstallationRules.Candidates(item,detected).Length>1)break;

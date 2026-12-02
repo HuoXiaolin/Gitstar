@@ -15,7 +15,7 @@ public partial class MainWindow
     {
         if(!settings.KeepLatestPackages&&!replaceSameVersion)return false;
         if(installed.Any(a=>a.ExecutablePath.Equals(path,StringComparison.OrdinalIgnoreCase)))return false;
-        var old=packages.FirstOrDefault(p=>p.Path.Equals(path,StringComparison.OrdinalIgnoreCase) && p.Repository.Equals(release.Repository,StringComparison.OrdinalIgnoreCase) && p.Prerelease==release.Prerelease && (PackageRules.NewerVersion(release.Tag,release.Published,p.Tag,p.Published)||PackageRules.SameVersion(p,release,asset)));
+        var old=packages.FirstOrDefault(p=>p.Path.Equals(path,StringComparison.OrdinalIgnoreCase) && p.Repository.Equals(release.Repository,StringComparison.OrdinalIgnoreCase) && p.Prerelease==release.Prerelease && (PackageRules.NewerVersion(release.Tag,release.Published,p.Tag,p.Published,prerelease:release.Prerelease)||PackageRules.SameVersion(p,release,asset)));
         return old!=null && (settings.KeepLatestPackages||PackageRules.SameVersion(old,release,asset))&&await PackageFiles.Matches(old,ct);
     }
     private async Task RecordPackage(Release release,Asset asset,string path,string root,CancellationToken ct,bool retainForBatch=false)

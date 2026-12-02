@@ -7,12 +7,48 @@ public static class InstallerVersionRules
     private static string NumericVersion(string version) => version.Trim().TrimStart('v', 'V').Split('-', '+')[0];
     private static bool IsPreview(string version) => version.Split('+')[0].Contains('-');
 
+    // Some stable releases include an ordered build date in both the tag and the Windows version.
+    // Named previews, and numeric prereleases without a date, keep their normal SemVer ordering.
+    private static readonly Regex DatedVersion = new(@"^[vV]?(?<core>\d+(?:\.\d+){1,3})-(?:(?<revision>[0-9]{1,7})-(?<day>[0-9]{8})|(?<day>[0-9]{8})(?:-(?<revision>[0-9]{1,7}))?)(?:\+[a-zA-Z0-9.-]+)?$");
+    private static (string Core, DateOnly Date, int Revision)? Dated(string value)
+    {
+        var match = DatedVersion.Match(value.Trim());
+        if (!match.Success || !DateOnly.TryParseExact(match.Groups["day"].Value, "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date)) return null;
+        int.TryParse(match.Groups["revision"].Value, out var revision);
+        return (match.Groups["core"].Value, date, revision);
+    }
+
+    internal static bool DetailsSameBase(string detail, string version) => !IsPreview(version) && Dated(detail) is {} build
+        && Rules.CompareVersions(build.Core, version) == 0;
+
+    public static int? Compare(string left, string right, bool prerelease, bool? rightPrerelease = null)
+    {
+        var ordinary = Rules.CompareVersions(left, right);
+        if (ordinary is null or 0) return ordinary;
+        var a = prerelease ? null : Dated(left);
+        var b = (rightPrerelease ?? prerelease) ? null : Dated(right);
+        if (a == null && b == null || Rules.CompareVersions(NumericVersion(left), NumericVersion(right)) != 0) return ordinary;
+        if (a is {} first && b is {} second)
+        {
+            var day = first.Date.CompareTo(second.Date);
+            return day != 0 ? day : first.Revision.CompareTo(second.Revision);
+        }
+        return a != null ? 1 : -1;
+    }
+
     public static string? Declared(string file,string releaseVersion)
     {
         if(Rules.CompareVersions(releaseVersion,releaseVersion)==null)return null;
         var name=Path.GetFileNameWithoutExtension(file);var matches=Regex.Matches(name,@"(?<![\d.])\d+\.\d+(?:\.\d+){0,2}");if(matches.Count!=1)return null;
         var match=matches[0];var numeric=match.Value;if(Rules.CompareVersions(numeric,NumericVersion(releaseVersion))!=0)return null;
-        var suffix=name[(match.Index+match.Length)..];var preview=Regex.Match(suffix,@"^-(?<pre>(?:alpha|beta|rc|preview|pre|nightly|dev|canary|snapshot)(?:[.-][0-9A-Za-z]+)*)",RegexOptions.IgnoreCase);
+        var suffix=name[(match.Index+match.Length)..];
+        var literal = releaseVersion.Trim().TrimStart('v', 'V').Split('+')[0];
+        if (IsPreview(literal) && Regex.IsMatch(name[match.Index..], "^" + Regex.Escape(literal) + @"(?=$|[-_](?:x64|x86|amd64|arm64|aarch64|win32|win64|windows|win|setup|installer|portable)(?:[-_.]|$))", RegexOptions.IgnoreCase))
+            return literal;
+        var dated = Regex.Match(suffix, @"^-(?:[0-9]{1,7}-[0-9]{8}|[0-9]{8}(?:-[0-9]{1,7})?)(?=$|[-_](?:x64|x86|amd64|arm64|aarch64|win32|win64|windows|win|setup|installer|portable)(?:[-_.]|$))", RegexOptions.IgnoreCase);
+        if (dated.Success && Dated(numeric + dated.Value) != null) return numeric + dated.Value;
+        var preview=Regex.Match(suffix,@"^-(?<pre>(?:alpha|beta|rc|preview|pre|nightly|dev|canary|snapshot)(?:[.-][0-9A-Za-z]+)*)",RegexOptions.IgnoreCase);
         var version=numeric;if(preview.Success){var pre=Regex.Replace(preview.Groups["pre"].Value,@"(?:[-.](?:x64|x86|amd64|arm64|aarch64|win32|win64|windows|win|setup|installer|portable))+$","",RegexOptions.IgnoreCase);version+="-"+pre;}
         return Rules.CompareVersions(version,version)==null?null:version;
     }
@@ -43,7 +79,8 @@ public static class InstallerVersionRules
         return versions.Length == 1 ? PreferDeclared(versions[0], raw) : raw;
     }
 
-    private static string PreferDeclared(string? declared, string raw) => declared != null && Rules.CompareVersions(declared, raw) != 0 ? declared : raw;
+    private static string PreferDeclared(string? declared, string raw) =>
+        declared != null && Rules.CompareVersions(declared, raw) != 0 && (IsPreview(declared) || Dated(raw) == null) ? declared : raw;
 
     public static string Target(DownloadedPackage package, Binding binding, Release? release = null, string? savedTarget = null)
     {
@@ -68,8 +105,8 @@ public static class InstallerVersionRules
         if (release.Prerelease || IsPreview(raw) || Rules.CompareVersions(raw, raw) == null) return all;
 
         var candidates = all.Select(asset => (Asset: asset, Version: AttachmentVersion(asset, raw, release.Assets))).ToArray();
-        var hasStable = candidates.Any(item => Rules.IsWindowsInstallCandidate(item.Asset, host64Bit ?? Environment.Is64BitOperatingSystem) && Rules.CompareVersions(item.Version ?? "", raw) == 0
+        var hasStable = candidates.Any(item => Rules.IsWindowsInstallCandidate(item.Asset, host64Bit ?? Environment.Is64BitOperatingSystem) && Compare(item.Version ?? "", raw, false) == 0
             && (pattern.Length == 0 || item.Asset.Name.Contains(pattern, StringComparison.OrdinalIgnoreCase)));
-        return hasStable ? candidates.Where(item => Rules.CompareVersions(item.Version ?? "", raw) is not < 0).Select(item => item.Asset).ToList() : all;
+        return hasStable ? candidates.Where(item => Compare(item.Version ?? "", raw, false) is not < 0).Select(item => item.Asset).ToList() : all;
     }
 }

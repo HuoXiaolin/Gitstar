@@ -8,7 +8,11 @@ using System.Security.Cryptography;
 using System.IO.Compression;
 
 try {
-if(args.FirstOrDefault()=="--portable-process-fixture"&&args.Length==2){File.WriteAllText(args[1],System.Text.Json.JsonSerializer.Serialize(new{Pid=Environment.ProcessId,WorkingDirectory=Environment.CurrentDirectory}));await Task.Delay(TimeSpan.FromSeconds(45));return;}
+if(args.FirstOrDefault()=="--portable-process-fixture"&&args.Length==2){
+    var ready=args[1]+"."+Environment.ProcessId+".tmp";
+    File.WriteAllText(ready,System.Text.Json.JsonSerializer.Serialize(new{Pid=Environment.ProcessId,WorkingDirectory=Environment.CurrentDirectory}));
+    File.Move(ready,args[1],true);await Task.Delay(TimeSpan.FromSeconds(45));return;
+}
 if(args.FirstOrDefault()=="--set-binding-program"&&args.Length==3){
     using var activation=new AppActivation(null);if(!activation.IsPrimary)throw new IOException("请先从 Gitstar 托盘彻底退出，避免覆盖正在修改的设置。");
     var repository=Rules.RepositoryName(args[1]);if(!Rules.ValidRepository(repository))throw new IOException("仓库地址无效。");
@@ -266,6 +270,7 @@ await RankingChecks.Run(Check);
 await ScanningChecks.Run(Check,root);
 await ReleaseStateChecks.Run(Check,root);
 await SelfUpdateChecks.Run(Check);
+await SelfUpdateInstallChecks.Run(Check,root);
 await UpdateSortingChecks.Run(Check);
 await ReleaseSelectionChecks.Run(Check);
 await ReleaseFileSelectionChecks.Run(Check,root);

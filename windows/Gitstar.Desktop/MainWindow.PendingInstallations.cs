@@ -149,7 +149,7 @@ public partial class MainWindow
                     state.Stage("安装器运行中");await ObserveInstaller(process, card, settings.Account, ct, item);
                 }
                 if (pendingInstallations.Any(entry => entry.Id == item.Id))
-                    pendingInstallationMessages[item.Id] = "尚未确认达到目标版本，可继续处理或重新检测。";
+                    pendingInstallationMessages.TryAdd(item.Id, "尚未确认达到目标版本，可继续处理或重新检测。");
             },resources:["file:"+item.Package.Path,"app:"+card.Update!.App.Id],transfer:card.Transfer);
         }finally{
             pendingInstallationBusy.Remove(item.Id);ReconcilePendingInstallations();RefreshPendingInstallationRows();

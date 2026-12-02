@@ -19,6 +19,35 @@ internal static class PendingInstallationChecks
         check(!PendingInstallationRules.Installed(item,[binding],[updated with{VersionSource="注册表/手动版本（未验证程序文件）"}],true)&&!PendingInstallationRules.Installed(item,[binding],[updated with{VersionNeedsReview=true}],true),"unverified registry versions and conflicting evidence do not clear pending installations");
         var moved=updated with{ExecutablePath=@"D:\Other\Example.exe"};
         check(!PendingInstallationRules.Installed(item,[binding],[moved],true),"a higher version in another installation location cannot complete the original pending update");
+        var datedTag="v1.7.8-1-20261201";
+        var datedFile="example-win-x64-"+datedTag+".exe";
+        var datedPackage=package with{Tag=datedTag,AssetName=datedFile};
+        var datedAsset=new Asset(1,datedFile,100,"",null);
+        var datedRelease=new Release(10,binding.Repository,datedTag,"","",false,now,"",[datedAsset]);
+        var datedItem=PendingInstallationRules.Create(datedPackage,app,binding,datedRelease);
+        var datedApp=app with{Version="1.7.8-1-20261201"};
+        check(InstallerVersionRules.Target(datedRelease,binding,datedAsset)==datedTag&&datedItem.TargetVersion==datedTag,
+            "a dated Windows installer and its download card preserve the complete numeric revision from the release");
+        check(InstallerVersionRules.Target(datedPackage,binding,null,"1.7.8")==datedTag,
+            "legacy shortened targets are corrected from the saved package without an online lookup");
+        check(PendingInstallationRules.Installed(datedItem,[binding],[datedApp],true)&&PackageRules.Installed(datedPackage,[binding],[datedApp],datedRelease),
+            "fresh matching file evidence settles a dated pending task and installed-package detection together");
+        check(!PendingInstallationRules.Installed(datedItem,[binding],[datedApp with{Version="1.7.8"}],true)
+            && !PendingInstallationRules.Installed(datedItem,[binding],[datedApp with{Version="1.7.8-1-20261130"}],true),
+            "a base version alone or an older dated revision cannot complete the current stable package");
+        check(!PendingInstallationRules.Installed(datedItem,[binding],[datedApp with{ExecutablePath=moved.ExecutablePath}],true)
+            && !PendingInstallationRules.Installed(datedItem,[binding],[datedApp],false),"dated packages still require a fresh scan at the bound location");
+        check(InstallerVersionRules.Compare("1.7.8-10-20261201","1.7.8-2-20261201",false)>0
+            && InstallerVersionRules.Compare("1.7.8-20261201-10","1.7.8-10-20261201",false)==0,
+            "same-day revisions compare numerically and either date-revision ordering identifies the same build");
+        check(InstallerVersionRules.Compare("1.7.8-beta.2","1.7.8",false)<0&&InstallerVersionRules.Compare("1.7.8-1","1.7.8",false)<0
+            && InstallerVersionRules.Compare("1.7.8-1-20260230","1.7.8",false)<0&&InstallerVersionRules.Compare(datedTag,"1.7.8",true)<0,
+            "named previews, undated numeric previews, invalid dates and explicit prereleases keep semantic version precedence");
+        check(InstallerVersionRules.Target(datedRelease,binding,datedAsset with{Name="Example-1.7.8-x64.msi"})==datedTag
+            && InstallerVersionRules.Target(datedRelease,binding,datedAsset with{Name="ExampleSetup.exe"})==datedTag,
+            "a generic or core-only Windows filename cannot erase a dated release revision");
+        check(Rules.SelectRelease([datedRelease,datedRelease with{Id=22,Tag="v1.7.8-rc.1",Prerelease=true}],new Binding{IncludePrerelease=true})==datedRelease,
+            "enabling previews cannot resurrect a same-line release candidate above a dated stable build");
         var newBinding=binding.Snapshot();newBinding.AppId="new-msi-guid";
         check(PendingInstallationRules.Installed(item,[newBinding],[updated with{Id=newBinding.AppId}],true),"MSI identity changes preserve pending-update resolution through the same executable path");
         var beforePathDiscovery=PendingInstallationRules.Create(package,app with{Location="",ExecutablePath=""},

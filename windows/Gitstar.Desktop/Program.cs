@@ -6,6 +6,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if(args is ["--self-update-worker"]){Environment.ExitCode=SelfUpdateWorker.Run().GetAwaiter().GetResult();return;}
         if(args.FirstOrDefault()=="--git-askpass" || Environment.GetEnvironmentVariable("GITSTAR_ASKPASS_MODE")=="1") {var prompt=args.FirstOrDefault()=="--git-askpass"?args.Skip(1):args;Console.WriteLine(Rules.CredentialAnswer(string.Join(" ",prompt),Environment.GetEnvironmentVariable("GITSTAR_OAUTH_TOKEN")??""));return;}
         if(args.FirstOrDefault()=="--activation-probe"&&args.Length==3&&System.Text.RegularExpressions.Regex.IsMatch(args[1],@"^smoke-[0-9]+$")){using var probe=new AppActivation(args[1]);var result=probe.NotifyPrimary();File.WriteAllText(args[2],System.Text.Json.JsonSerializer.Serialize(new{probe.IsPrimary,result.OwnerProcessId,result.ForegroundGranted,result.Signaled}));return;}
         var smoke=args.FirstOrDefault()=="--render-smoke";

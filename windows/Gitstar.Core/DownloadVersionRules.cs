@@ -7,6 +7,6 @@ public static class DownloadVersionRules
     {
         var versions=source.GroupBy(release=>release.Id).Select(group=>group.OrderByDescending(release=>release.IsLatest).First()).ToList();
         var latest=Default(versions,channel);
-        return versions.OrderByDescending(release=>release.Id==latest?.Id).ThenByDescending(release=>release,Comparer<Release>.Create((a,b)=>ReleaseSelection.Compare(a.Tag,a.Published,b.Tag,b.Published))).ToList();
+        return versions.OrderByDescending(release=>release.Id==latest?.Id).ThenByDescending(release=>release,Comparer<Release>.Create((a,b)=>ReleaseSelection.Compare(a.Tag,a.Published,b.Tag,b.Published,prerelease:a.Prerelease,otherPrerelease:b.Prerelease))).ToList();
     }
 }

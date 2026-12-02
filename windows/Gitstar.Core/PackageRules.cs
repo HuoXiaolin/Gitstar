@@ -31,9 +31,9 @@ public static class PackageRules
         var arch=n.Contains("arm64")||n.Contains("aarch64")?"arm64":n.Contains("x86_64")||n.Contains("x64")||n.Contains("amd64")||n.Contains("win64")?"x64":n.Contains("x86")||n.Contains("win32")?"x86":"unknown";
         return platform+"/"+arch;
     }
-    public static bool NewerVersion(string tag,DateTimeOffset published,string previousTag,DateTimeOffset previousPublished,string prefix="")
+    public static bool NewerVersion(string tag,DateTimeOffset published,string previousTag,DateTimeOffset previousPublished,string prefix="",bool prerelease=false)
     {
-        var version=tag[prefix.Length..];var previous=previousTag[prefix.Length..];var comparison=Rules.CompareVersions(version,previous);
+        var version=tag[prefix.Length..];var previous=previousTag[prefix.Length..];var comparison=InstallerVersionRules.Compare(version,previous,prerelease);
         if(comparison!=null)return comparison>0;
         // Ambiguous labels cannot authorize deleting a recognized version.
         if(Rules.CompareVersions(version,version)!=null||Rules.CompareVersions(previous,previous)!=null)return false;
@@ -43,15 +43,15 @@ public static class PackageRules
     {
         var lines=(bindings??[]).Where(b=>b.TagPrefix.Length>0).ToArray();
         string Line(DownloadedPackage p)=>lines.Where(b=>b.Repository.Equals(p.Repository,StringComparison.OrdinalIgnoreCase)&&p.Tag.StartsWith(b.TagPrefix,StringComparison.Ordinal)).OrderByDescending(b=>b.TagPrefix.Length).Select(b=>b.TagPrefix).FirstOrDefault()??"";
-        return packages.GroupBy(p=>(Repository:p.Repository.ToLowerInvariant(),p.Family,p.Prerelease,Prefix:Line(p))).SelectMany(g=>g.Where(p=>!p.RetainForBatch&&g.Any(other=>NewerVersion(other.Tag,other.Published,p.Tag,p.Published,g.Key.Prefix)))).ToArray();
+        return packages.GroupBy(p=>(Repository:p.Repository.ToLowerInvariant(),p.Family,p.Prerelease,Prefix:Line(p))).SelectMany(g=>g.Where(p=>!p.RetainForBatch&&g.Any(other=>NewerVersion(other.Tag,other.Published,p.Tag,p.Published,g.Key.Prefix,p.Prerelease)))).ToArray();
     }
     public static bool Installed(DownloadedPackage package, IEnumerable<Binding> bindings, IEnumerable<InstalledApp> apps, Release? release = null)
     {
         if(package.RetainForBatch||package.Family is not ("windows/x64" or "windows/x86"))return false;
         foreach(var binding in bindings.Where(b=>b.Repository.Equals(package.Repository,StringComparison.OrdinalIgnoreCase))){
-            var app=InstalledVersion.Find(apps,binding.AppId);if(app==null || app.VersionSource is not ("程序产品版本" or "程序文件版本") || !package.Tag.StartsWith(binding.TagPrefix,StringComparison.Ordinal))continue;
+            var app=InstalledVersion.Find(apps,binding.AppId);if(app==null || app.VersionSource is not ("程序产品版本" or "程序文件版本" or "程序版本与同路径安装登记核对") || !package.Tag.StartsWith(binding.TagPrefix,StringComparison.Ordinal))continue;
             if(app.ExecutablePath.Length>0 && System.IO.Path.GetFullPath(app.ExecutablePath).Equals(System.IO.Path.GetFullPath(package.Path),StringComparison.OrdinalIgnoreCase))continue;
-            if (Rules.CompareVersions(app.Version, InstallerVersionRules.Target(package, binding, release)) is >= 0) return true;
+            if (!app.VersionNeedsReview && InstallerVersionRules.Compare(app.Version, InstallerVersionRules.Target(package, binding, release), package.Prerelease) is >= 0) return true;
         }
         return false;
     }

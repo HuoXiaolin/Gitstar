@@ -72,12 +72,6 @@ internal static class ScanningChecks
         var inspected=await ReleaseAssetFiles.Inspect([asset,manifest],CancellationToken.None);var staged=await ReleaseAssetFiles.Stage([asset,manifest],Path.Combine(root,"inspection-staged"),CancellationToken.None);
         check(inspected.Select(item=>(item.Name,item.Size,item.Sha)).SequenceEqual(staged.Select(item=>(item.Name,item.Size,item.Sha)))&&Directory.GetFiles(inspectRoot).Length==2,"read-only project inspection matches staged hashes without copying the package");
         await File.WriteAllTextAsync(asset,"changed");var rejected=false;try{await ReleaseAssetFiles.Inspect([asset,manifest],CancellationToken.None);}catch(IOException){rejected=true;}check(rejected,"read-only inspection still rejects a changed package against its checksum manifest");
-        check(PortableProcessControl.GracefulCloseTimeout.TotalSeconds==6&&PortableProcessControl.TerminationTimeout.TotalSeconds==8&&PortableProcessControl.FileReleaseTimeout.TotalSeconds==6,"portable exit and file-release deadlines each gain three seconds");
-        using(var lockFile=new FileStream(asset,FileMode.Open,FileAccess.Read,FileShare.Read)){
-            var wait=PortableProcessControl.WaitForRelease(asset,CancellationToken.None);await Task.Delay(3300);check(!wait.IsCompleted,"portable replacement keeps waiting beyond the former three-second file lock deadline");lockFile.Dispose();await wait.WaitAsync(TimeSpan.FromSeconds(3));
-        }
-        using(var lockFile=new FileStream(asset,FileMode.Open,FileAccess.Read,FileShare.Read))using(var canceled=new CancellationTokenSource()){
-            var wait=PortableProcessControl.WaitForRelease(asset,canceled.Token);canceled.Cancel();var stopped=false;try{await wait;}catch(OperationCanceledException){stopped=true;}check(stopped,"extended portable close waiting remains cancelable");
-        }
+        check(PortableProcessControl.GracefulCloseTimeout.TotalSeconds==6&&PortableProcessControl.TerminationTimeout.TotalSeconds==8&&PortableProcessControl.FileReleaseTimeout.TotalSeconds==30,"portable update has separate bounds for exit, termination and the whole package's file-lock wait");
     }
 }

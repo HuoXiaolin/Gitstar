@@ -29,7 +29,7 @@ public static class PendingInstallationRules
         var previous=items.FirstOrDefault(item=>SameContext(item,entry)&&item.Package.Path.Equals(entry.Package.Path,StringComparison.OrdinalIgnoreCase)&&PackageRules.SameVersion(item.Package,
             new(entry.Package.ReleaseId,entry.Package.Repository,entry.Package.Tag,"","",entry.Package.Prerelease,entry.Package.Published,"",[]),new(0,entry.Package.AssetName,entry.Package.Size,"","")));
         if(previous!=null)entry=entry with{Id=previous.Id,Added=previous.Added};
-        items.RemoveAll(item=>item.Id==entry.Id||SameContext(item,entry)&&Rules.CompareVersions(entry.TargetVersion,item.TargetVersion)>0);
+        items.RemoveAll(item=>item.Id==entry.Id||SameContext(item,entry)&&InstallerVersionRules.Compare(entry.TargetVersion,item.TargetVersion,entry.Package.Prerelease,item.Package.Prerelease)>0);
         items.Add(entry);
     }
     public static PendingInstallation[] RemoveSelected(List<PendingInstallation> items,IEnumerable<string> selected,IEnumerable<string> busy)
@@ -75,16 +75,16 @@ public static class PendingInstallationRules
         if(!fresh)return false;
         var app=CurrentApp(item,bindings,apps);if(app==null||!HasVerifiedExecutable(app))return false;
         var expected=PathKey(ProgramPath(item));if(expected.Length>0&&PathKey(app.ExecutablePath)!=expected)return false;
-        return Rules.CompareVersions(app.Version,item.TargetVersion) is >=0;
+        return InstallerVersionRules.Compare(app.Version,item.TargetVersion,item.Package.Prerelease) is >=0;
     }
     private static bool HasVerifiedExecutable(InstalledApp app)=>!app.VersionNeedsReview && app.ExecutablePath.Length>0
         && !app.VersionSource.StartsWith("注册表",StringComparison.Ordinal);
     public static bool Superseded(PendingInstallation item,IEnumerable<Release> freshReleases)
     {
         var latest=Rules.SelectRelease(freshReleases.Where(release=>release.Repository.Equals(item.Package.Repository,StringComparison.OrdinalIgnoreCase)),item.Binding);
-        if(latest==null||latest.Id==item.Package.ReleaseId||Rules.CompareVersions(Rules.VersionTag(latest,item.Binding),item.TargetVersion)==0)return false;
+        if(latest==null||latest.Id==item.Package.ReleaseId||InstallerVersionRules.Compare(Rules.VersionTag(latest,item.Binding),item.TargetVersion,latest.Prerelease,item.Package.Prerelease)==0)return false;
         if(latest.IsLatest&&!latest.Prerelease&&!item.Package.Prerelease)return true;
         if(!item.Package.Tag.StartsWith(item.Binding.TagPrefix,StringComparison.Ordinal))return false;
-        return ReleaseSelection.Compare(latest.Tag,latest.Published,item.Package.Tag,item.Package.Published,item.Binding.TagPrefix)>0;
+        return ReleaseSelection.Compare(latest.Tag,latest.Published,item.Package.Tag,item.Package.Published,item.Binding.TagPrefix,latest.Prerelease,item.Package.Prerelease)>0;
     }
 }

@@ -16,6 +16,14 @@ internal static class VersionEvidenceChecks
         evidence=InstalledVersion.Resolve("ExampleEditor","1.0",[program with{FileVersion="8.0.0"}],path,true);
         check(!evidence.NeedsReview&&evidence.Version=="1.0.0"&&evidence.Details.Contains("8.0.0"),"a distinct Windows file build number does not displace the product version or block a valid comparison");
         check(!InstalledVersion.Resolve("ExampleEditor","1.0",[program with{FileVersion="1.0.0.0"}],path,true).NeedsReview,"three-part and equivalent Windows four-part versions do not create a false conflict");
+        var dated="1.0.0-2-20261201";
+        check(InstalledVersion.Resolve("ExampleEditor",dated,[program],path,true,path).Version==dated,
+            "a live registration naming the same EXE can complete a base-only file version with its dated build");
+        check(InstalledVersion.Resolve("ExampleEditor",dated,[program],path,true).Version=="1.0.0"
+            &&InstalledVersion.Resolve("ExampleEditor","2.0.0-2-20261201",[program],path,true,path).Version=="1.0.0",
+            "another installation or a different registered product line cannot lend its revision");
+        check(InstalledVersion.Resolve("ExampleEditor",dated,[program with{FileVersion="1.0.0-1-20261130"}],path,true,path).Version=="1.0.0-1-20261130",
+            "the actual file's dated build takes precedence over a newer registered build");
         var json=Path.Combine(folder,"version.json");File.WriteAllText(json,"{\"version\":\"2.3.4\"}");
         check(WindowsServices.ReadApplicationVersion(program).ApplicationVersion=="2.3.4","generic local version.json is read without any application-specific rule");
         File.Delete(json);var resource=Path.Combine(folder,"resources","app");Directory.CreateDirectory(resource);var package=Path.Combine(resource,"package.json");

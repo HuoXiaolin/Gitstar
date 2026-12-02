@@ -75,7 +75,13 @@ public partial class MainWindow : Window
         InitializeUsage();InitializeRankings();
         tray=new Forms.NotifyIcon {Icon=new System.Drawing.Icon(Application.GetResourceStream(new Uri("pack://application:,,,/Assets/Gitstar.ico"))!.Stream),Text="Gitstar",Visible=!smoke};
         tray.DoubleClick+=(_,_)=>Dispatcher.Invoke(Reopen);
-        tray.BalloonTipClicked+=(_,_)=>Dispatcher.Invoke(()=>{Reopen();Page(notificationLocal);});
+        tray.BalloonTipClicked+=(_,_)=>Dispatcher.Invoke(()=>{
+            Reopen();
+            if(selfUpdateNotice is {} release){
+                var existing=OwnedWindows.OfType<Form>().FirstOrDefault(w=>w.Title=="Gitstar · 设置"&&w.IsVisible);
+                if(existing!=null){existing.NavigateSection("关于");existing.Activate();}else SettingsDialog(updateNotice:release);
+            }else Page(notificationLocal);
+        });
         var menu=new Forms.ContextMenuStrip();menu.Items.Add("打开 Gitstar",null,(_,_)=>Dispatcher.Invoke(Reopen));
         menu.Items.Add("立即检查更新",null,async(_,_)=>await Dispatcher.InvokeAsync(()=>RefreshAsync()));
         menu.Items.Add("任务",null,(_,_)=>Dispatcher.Invoke(()=>Tasks_Click(this,new RoutedEventArgs())));
@@ -92,12 +98,16 @@ public partial class MainWindow : Window
             ready=true;if(IsVisible&&WindowState!=WindowState.Minimized)UsageOpen();PlanUpdates();Display();
             QueueBackgroundMemoryReclaim();
             if(smokeMode)return;
+            ApplicationExit.Observe(Task.Run(()=>SelfUpdateFiles.RetryCleanup(SelfUpdateRoot,scanLifetime.Token)));
+            var restartedForUpdate=Environment.GetCommandLineArgs().Contains("--self-update-result");
+            if(restartedForUpdate)model.Status=SelfUpdateFiles.LastResult(SelfUpdateRoot);
             if(NotificationSchedule.IsDue(settings.NotificationIntervalMinutes,noticeLastAttempt,DateTimeOffset.UtcNow))_=RefreshNotificationBadge();
             if(exit)return;
             if(settings.Startup)WindowsServices.Startup(true);
             timer.Start();if(RefreshSchedule.IsDue(settings.RefreshIntervalHours,settings.LastCheck,lastAttempt,DateTimeOffset.UtcNow))await RefreshAsync(true);
             else if(settings.Bindings.Count>0||pendingInstallations.Any(item=>item.NewInstall is {Started:true}))await Execute("检测","启动时复检已关联软件",async ct=>{model.Status=$"正在复检 {settings.Bindings.Count} 个已关联软件，已有结果可继续使用…";await ScanMatchedAsync(ct);ct.ThrowIfCancellationRequested();PlanUpdates();Display();StartupCheckCompleted();},true,resources:["cache"]);
             else model.Status="已加载上次检查结果，可手动检查更新。";
+            if(restartedForUpdate&&!exit&&!quitting)model.Status=SelfUpdateFiles.LastResult(SelfUpdateRoot);
     }
     private void StartupCheckCompleted()=>model.Status=$"启动复检完成 · {settings.Bindings.Count} 个已关联软件 · {updates.Count} 个可更新";
     private void LoadToken() {ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);try{api.SetCredentials(CredentialStorage.Load(store));}catch{model.Status="凭据不可读取，请重新登录。";}}
@@ -192,7 +202,7 @@ public partial class MainWindow : Window
             var asset = app.Portable ? Rules.SelectAsset(release, binding) : DownloadSelectionRules.SelectInstaller(release, binding,
                 DownloadSelectionRules.Find(settings, release.Repository, DownloadPurpose.Install, packages), System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
             var target = InstallerVersionRules.Target(release, binding, app.Portable ? null : asset);
-            if (Rules.CompareVersions(target, app.Version) > 0) updates.Add(new(app, binding, release, asset) { TargetVersion = target });
+            if (InstallerVersionRules.Compare(target, app.Version, release.Prerelease) > 0) updates.Add(new(app, binding, release, asset) { TargetVersion = target });
         }
         if(tray!=null){tray.Text=$"Gitstar · {updates.Count} 个软件可更新";var old=tray.Icon;tray.Icon=TrayBadge.Create(updates.Count>0);old?.Dispose();}
         ReconcilePendingInstallations();
@@ -375,29 +385,58 @@ public partial class MainWindow : Window
         if(!install&&selection.Assets.Count>1)model.Status=$"所选 {selection.Assets.Count} 个文件，已保存 {savedCount} 个。"+(stopDownloads?"后续下载已停止。":"可在任务记录查看各文件结果。");
         if(newInstallation!=null&&downloadAccount==PackagesKey&&!quitting&&!exit){if(!stopDownloads){if(newInstallation.NewInstall!=null)await ContinueNewInstallation(newInstallation,true);else await ContinuePendingInstallation(newInstallation);}else OpenDownloadDecisionList();}
     }
+    private static readonly int[] InstallerRecheckDelays = [0, 2000, 5000];
+
+    private async Task<InstalledApp?> RecheckInstaller(PendingInstallation item, string account, TransferState state, CancellationToken ct)
+    {
+        foreach (var delay in InstallerRecheckDelays)
+        {
+            if (delay > 0)
+            {
+                state.Stage("等待安装文件就绪");
+                await Task.Delay(delay, ct);
+            }
+            if (settings.Account != account || exit || quitting) return null;
+            state.Stage("检测安装结果");
+            await ScanMatchedAsync(ct, afterChange: true);
+            ct.ThrowIfCancellationRequested();
+            if (settings.Account != account || exit || quitting) return null;
+            item = ResolvePendingTarget(item);
+            PlanUpdates();
+            if (PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh))
+                return PendingInstallationRules.CurrentApp(item, settings.Bindings, installed);
+            if (pendingInstallations.All(entry => entry.Id != item.Id)) break;
+        }
+        return null;
+    }
+
     private async Task ObserveInstaller(Process process, Card card, string account, CancellationToken ct, PendingInstallation item)
     {
         var state=card.Transfer;
         try{
             await process.WaitForExitAsync(ct);
             if (settings.Account != account || exit || quitting) return;
-            state.Stage("检测安装结果");
-            await ScanMatchedAsync(ct,afterChange:true);
-            ct.ThrowIfCancellationRequested();
+            var verified = await RecheckInstaller(item, account, state, ct);
             if (settings.Account != account || exit || quitting) return;
-            item = ResolvePendingTarget(item);
-            PlanUpdates();
-            var actual = PendingInstallationRules.CurrentApp(item, settings.Bindings, installed);
-            var target = item.TargetVersion;
-            if (actual != null && PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh))
+            if (verified != null)
             {
                 FinishVerifiedUpdate(state);
-                state.Detail = "检测到已安装版本：" + actual.Version;
-                model.Status = card.Title + " 已核对安装版本 " + actual.Version;
+                state.Detail = "检测到已安装版本：" + verified.Version;
+                model.Status = card.Title + " 已核对安装版本 " + verified.Version;
                 Display();
                 await CleanupInstalledPackages(item.Package.Path);
             }
-            else{state.Finish("重新检测版本",true);state.Detail=actual==null?"未找到原安装位置的主程序，请核对安装位置。":$"当前检测版本：{actual.Version}；目标版本：{target}。尚未确认更新完成，请核对安装位置或等待安装器结束。";model.Status=card.Title+"："+state.Detail;Display();}
+            else if (pendingInstallations.Any(entry => entry.Id == item.Id))
+            {
+                var actual = PendingInstallationRules.CurrentApp(item, settings.Bindings, installed);
+                state.Finish("重新检测版本", true);
+                state.Detail = actual == null ? "未找到原安装位置的主程序，请核对安装位置。"
+                    : $"本机检测到 {actual.Version}，待安装版本为 {ResolvePendingTarget(item).TargetVersion}。可在安装结束后重新检测本机。";
+                pendingInstallationMessages[item.Id] = state.Detail;
+                model.Status = card.Title + " · " + state.Detail;
+                Display();
+            }
+            else state.Finish("");
         }catch(OperationCanceledException){state.Finish("重新检测版本",true);state.Detail="已停止等待安装器；安装器仍可继续运行，请稍后检测版本。";throw;}catch(Exception ex){state.Finish("重新检测版本",true);state.Detail="无法确认安装结果："+ex.Message;}
         finally{process.Dispose();}
     }
@@ -412,7 +451,7 @@ public partial class MainWindow : Window
         AddProjectDialog();
     }
     private void Settings_Click(object sender,RoutedEventArgs e)=>SettingsDialog();
-    private void SettingsDialog(string? previewPath=null)
+    private void SettingsDialog(string? previewPath=null,Release? updateNotice=null)
     {
         bool ActiveRequests()=>busy||batchPublishing||refreshing||noticeChecking||automaticPublishing.Count>0;
         UseFeature(UsageFeature.Settings);
@@ -430,7 +469,7 @@ public partial class MainWindow : Window
         f.Section("消息提醒");var messageFrequency=f.Select("消息轮询周期",NotificationSchedule.Labels,Array.IndexOf(NotificationSchedule.Minutes,NotificationSchedule.Normalize(settings.NotificationIntervalMinutes)));
         f.Label("默认跟随软件更新检查，也可独立设置消息周期或仅手动刷新。未读消息在消息按钮右上角显示小红点。服务器最短请求间隔与失败暂缓重试仍生效；消息窗口始终可手动刷新。");
         RenderUsage(f,previewPath);
-        RenderAbout(f);
+        RenderAbout(f,updateNotice);
         var reauthorize=f.Action("重新授权 GitHub",()=>{if(ActiveRequests())throw new IOException("当前有任务正在使用授权，请在任务结束后重新授权。其他设置仍可查看或保存。");settings.ClientId=client.Text.Trim();Save();f.Close();AuthorizeGitHub();return Task.CompletedTask;});
         var exportConfig=f.Action("导出公共配置",()=>{var d=new SaveFileDialog {Filter="JSON|*.json",FileName="Gitstar-settings.json"};if(d.ShowDialog(f)==true){var publicRepos=repositories.Where(r=>!r.Private).Select(r=>r.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);var payload=new {schemaVersion=1,repositories=settings.ExtraRepositories.Where(publicRepos.Contains).ToArray(),groups=settings.LocalGroups.Select(g=>g with {Repositories=g.Repositories.Where(publicRepos.Contains).ToList()}).Where(g=>g.Repositories.Count>0).ToArray()};File.WriteAllText(d.FileName,JsonSerializer.Serialize(payload,new JsonSerializerOptions {WriteIndented=true}));}return Task.CompletedTask;});
         var importGroups=f.Action("导入分组",()=>{var d=new OpenFileDialog {Filter="JSON|*.json"};if(d.ShowDialog(f)!=true)return Task.CompletedTask;using var doc=JsonDocument.Parse(File.ReadAllText(d.FileName));if(doc.RootElement.GetProperty("schemaVersion").GetInt32()!=1)throw new IOException("不支持的配置版本。");var incoming=JsonSerializer.Deserialize<List<StarGroup>>(doc.RootElement.GetProperty("groups").GetRawText())??[];if(incoming.Any(g=>g.Repositories.Any(r=>!Rules.ValidRepository(r))))throw new IOException("分组中的仓库格式无效。");if(DialogMessage.Show(f,$"导入 {incoming.Count} 个分组？会作为独立本地分组保留。","Gitstar",MessageBoxButton.OKCancel)==MessageBoxResult.OK){foreach(var g in incoming)settings.LocalGroups.Add(g with {Id=Guid.NewGuid().ToString("N"),Source="导入"});Save();RebuildGroups();}return Task.CompletedTask;});
@@ -443,7 +482,7 @@ public partial class MainWindow : Window
             settings.SelfRepository=AppInfo.Repository;settings.ClientId=client.Text.Trim();settings.DownloadFolder=Path.GetFullPath(folder.Text);settings.Proxy=proxy.Text.Trim();settings.DirectConnection=direct.IsChecked==true;settings.Startup=startup.IsChecked==true;settings.Dark=dark.IsChecked==true;
             settings.NotificationIntervalMinutes=NotificationSchedule.Minutes[messageFrequency.SelectedIndex];
             settings.SameVersionDownload=sameVersion.SelectedIndex;settings.KeepLatestPackages=keepLatest.IsChecked==true;settings.DeleteInstalledPackages=autoDelete.IsChecked==true;settings.PromptInstalledPackageCleanup=promptDelete.IsChecked==true;settings.RefreshIntervalHours=RefreshSchedule.Hours[frequency.SelectedIndex];WindowsServices.Startup(settings.Startup);Save();if(networkChanged){var authorization=api.Credentials;api.Dispose();api=new(settings);ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);api.SetCredentials(authorization);AvatarCache.Configure(settings);}ApplyTheme();Display();f.Close();return Task.CompletedTask;
-        },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;f.EnableEditGuard();f.SectionNavigation(previewPath!=null?(Environment.GetCommandLineArgs().Contains("--settings-usage")?"使用统计":Environment.GetCommandLineArgs().Contains("--settings-follow")?"关注列表":Environment.GetCommandLineArgs().Contains("--settings-about")?"关于":Environment.GetCommandLineArgs().Contains("--settings-appearance")?"外观":Environment.GetCommandLineArgs().Contains("--settings-auto")?"自动检查":Environment.GetCommandLineArgs().Contains("--settings-messages")?"消息提醒":Environment.GetCommandLineArgs().Contains("--settings-startup")?"开机静默启动":"下载与更新"):null);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
+        },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;f.EnableEditGuard();f.SectionNavigation(previewPath!=null?(Environment.GetCommandLineArgs().Contains("--settings-usage")?"使用统计":Environment.GetCommandLineArgs().Contains("--settings-follow")?"关注列表":Environment.GetCommandLineArgs().Contains("--settings-about")?"关于":Environment.GetCommandLineArgs().Contains("--settings-appearance")?"外观":Environment.GetCommandLineArgs().Contains("--settings-auto")?"自动检查":Environment.GetCommandLineArgs().Contains("--settings-messages")?"消息提醒":Environment.GetCommandLineArgs().Contains("--settings-startup")?"开机静默启动":"下载与更新"):updateNotice!=null?"关于":null);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
     private void SourceDialog(ManagedProject? project=null,string? previewPath=null)
     {
@@ -532,6 +571,7 @@ public partial class MainWindow : Window
     public async void RenderSmoke(string path,bool cards=false,bool local=false,bool dark=false,bool firstGroup=false,bool matching=false,bool settingsPreview=false,bool avatars=false,bool progressPreview=false,bool groupPreview=false,bool addPreview=false,bool batchPreview=false,bool tasksPreview=false,bool projectsPreview=false,bool sourcePreview=false,bool createPreview=false,bool projectSettingsPreview=false,bool workspacePreview=false,bool publishPreview=false,bool automationPreview=false)
     {
         settings.Dark=dark;ApplyTheme();
+        if(Environment.GetCommandLineArgs().Contains("--self-update")){await SelfUpdateSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--scan-pipeline")){await ScanningSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--session-shutdown")){await SessionShutdownSmoke(path);return;}
         if(Environment.GetCommandLineArgs().Contains("--manual-exit")){await ManualExitSmoke(path);return;}

@@ -102,7 +102,7 @@ public static partial class WindowsServices
                 try{if(!File.Exists(path)){cache[path]=null;continue;}var info=FileVersionInfo.GetVersionInfo(path);cache[path]=ReadApplicationVersion(new(path,info.ProductName??"",info.FileDescription??"",info.ProductVersion??"",info.FileVersion??""));}
                 catch(Exception ex)when(ex is IOException or UnauthorizedAccessException){cache[path]=null;}
             }
-            return InstalledVersion.Resolve(app.Name,declared,paths.Select(path=>cache.GetValueOrDefault(path)).OfType<ProgramVersion>(),preferred,app.ExecutablePath.Length>0 || iconIsProgram);
+            return InstalledVersion.Resolve(app.Name,declared,paths.Select(path=>cache.GetValueOrDefault(path)).OfType<ProgramVersion>(),preferred,app.ExecutablePath.Length>0 || iconIsProgram,ProgramPath(record.Icon));
         }
 
         var evidence=ResolvePaths();

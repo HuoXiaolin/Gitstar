@@ -21,7 +21,7 @@ public partial class MainWindow
         var count=new TextBlock{FontSize=13,VerticalAlignment=VerticalAlignment.Center};count.SetResourceReference(TextBlock.ForegroundProperty,"AccentInk");form.HeaderActions.Children.Add(count);form.Tag=count;
         form.Footnote("关闭仅收起列表；删除所选仅移除待办，安装包文件保留，可从“安装包管理”继续安装。");
         pendingDeleteSelected=form.Action("删除所选",()=>{DeleteSelectedPendingInstallations();return Task.CompletedTask;});pendingDeleteSelected.Name="PendingDeleteSelected";pendingDeleteSelected.SetResourceReference(Control.ForegroundProperty,"DangerInk");
-        var check=form.Action("重新检测本机",async()=>{await Execute("检测","核对待安装包",async ct=>{if(pendingInstallations.Any(item=>item.NewInstall!=null))await ScanNewInstallationInventory(PackagesKey,ct);else await ScanMatchedAsync();ct.ThrowIfCancellationRequested();PlanUpdates();Display();});});check.Name="PendingInstallCheck";
+        var check=form.Action("重新检测本机",async()=>{await Execute("检测","核对待安装包",async ct=>{if(pendingInstallations.Any(item=>item.NewInstall!=null))await ScanNewInstallationInventory(PackagesKey,ct);else await ScanMatchedAsync(ct,afterChange:true);ct.ThrowIfCancellationRequested();PlanUpdates();Display();});});check.Name="PendingInstallCheck";
         form.Action("关闭列表",()=>{form.Close();return Task.CompletedTask;});
         form.Closed+=(_,_)=>{if(ReferenceEquals(downloadDecisions,form))downloadDecisions=null;pendingInstallationRows.Clear();selectedPendingInstallations.Clear();pendingSelectAll=null;pendingDeleteSelected=null;UpdatePendingDownloadBadge();};
         RefreshPendingInstallationRows();return form;

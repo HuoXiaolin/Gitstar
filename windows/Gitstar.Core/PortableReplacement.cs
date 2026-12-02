@@ -3,7 +3,10 @@ using System.Diagnostics;
 using System.Text.RegularExpressions;
 namespace Gitstar.Core;
 
-public record PortableReplacementFile(string Source,string Target,bool Exists,string OriginalHash,string SourceHash="");
+public record PortableReplacementFile(string Source,string Target,bool Exists,string OriginalHash,string SourceHash="")
+{
+    internal (long Size, DateTime Modified)? LockedStamp { get; init; }
+}
 public record PortableReplacementPlan(string Program,string Root,IReadOnlyList<PortableReplacementFile> Files,int Preserved);
 public record PortableReplacementResult(int Replaced,string? Backup);
 
@@ -13,6 +16,12 @@ public static class PortableReplacement
     private static bool Inside(string path,string root)=>path.StartsWith(root.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
     private static bool VolumeRoot(string path)=>Path.GetFullPath(path).TrimEnd('\\','/').Equals(Path.GetPathRoot(Path.GetFullPath(path))?.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase);
     private static string Hash(string path){using var input=File.OpenRead(path);return Convert.ToHexString(SHA256.HashData(input));}
+    public static bool IsSharingViolation(IOException error) => (error.HResult & 0xffff) is 32 or 33 or 1224;
+    private static (long, DateTime) Stamp(string path)
+    {
+        var file = new FileInfo(path);
+        return (file.Length, file.LastWriteTimeUtc);
+    }
     private static void NoLinks(string path)
     {
         for(var cursor=Path.GetFullPath(path);cursor!=null;cursor=Path.GetDirectoryName(cursor))
@@ -29,13 +38,27 @@ public static class PortableReplacement
     private static bool ProtectedFolder(string name)=>new[]{"data","userdata","user-data","config","configs","settings","logs","cache",".git",".gitstar-backups"}.Contains(name,StringComparer.OrdinalIgnoreCase)||name.StartsWith(".gitstar-update-",StringComparison.OrdinalIgnoreCase);
     private static bool ProgramFile(string path)=>ProgramTypes.Contains(Path.GetExtension(path))||path.EndsWith(".deps.json",StringComparison.OrdinalIgnoreCase)||path.EndsWith(".runtimeconfig.json",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(path).Equals("icudtl.dat",StringComparison.OrdinalIgnoreCase);
     private static bool Installer(string path){var info=FileVersionInfo.GetVersionInfo(path);return Regex.IsMatch(Path.GetFileName(path)+" "+info.FileDescription+" "+info.OriginalFilename+" "+info.InternalName,@"setup|installer|^(unins|uninstall|update|crash|helper)",RegexOptions.IgnoreCase);}
-    public static PortableReplacementPlan Prepare(string program,string package,string? extracted=null)
+    public static PortableReplacementPlan Prepare(string program,string package,string? extracted=null,bool allowLockedTargets=false)
     {
         program=Path.GetFullPath(program);package=Path.GetFullPath(package);NoLinks(program);NoLinks(package);
         if(!File.Exists(program)||!program.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))throw new IOException("请先在软件管理中关联原主程序 EXE，才能直接替换。");
         var root=Path.GetDirectoryName(program)!;var volumeRoot=VolumeRoot(root);
         var files=new List<PortableReplacementFile>();var preserved=0;
-        void Add(string source,string target){NoLinks(source);NoLinks(target);if(!Inside(target,root)||source.Equals(target,StringComparison.OrdinalIgnoreCase))throw new IOException("新版与原程序的位置冲突，请将新版下载到其他目录。");if(Directory.Exists(target))throw new IOException("目标文件位置被文件夹占用："+target);if(new FileInfo(source).Length>4L*1024*1024*1024)throw new IOException("新版文件过大，请核对更新文件。");var exists=File.Exists(target);files.Add(new(source,target,exists,exists?Hash(target):"",Hash(source)));}
+        void Add(string source,string target)
+        {
+            NoLinks(source);NoLinks(target);
+            if(!Inside(target,root)||source.Equals(target,StringComparison.OrdinalIgnoreCase))throw new IOException("新版与原程序的位置冲突，请将新版下载到其他目录。");
+            if(Directory.Exists(target))throw new IOException("目标文件位置被文件夹占用："+target);
+            if(new FileInfo(source).Length>4L*1024*1024*1024)throw new IOException("新版文件过大，请核对更新文件。");
+            var sourceHash=Hash(source);
+            if(!File.Exists(target)){files.Add(new(source,target,false,"",sourceHash));return;}
+            var stamp=Stamp(target);
+            try{files.Add(new(source,target,true,Hash(target),sourceHash));}
+            catch(IOException error)when(allowLockedTargets&&IsSharingViolation(error))
+            {
+                files.Add(new(source,target,true,"",sourceHash){LockedStamp=stamp});
+            }
+        }
         if(extracted==null){
             if(Path.GetExtension(package).ToLowerInvariant()!=".exe"||Regex.IsMatch(Path.GetFileName(package),@"setup|installer|^(unins|uninstall|update|crash|helper)",RegexOptions.IgnoreCase))throw new IOException("请选择便携 ZIP 或独立主程序 EXE，安装器不能直接替换。");
             Add(package,program);
@@ -62,12 +85,19 @@ public static class PortableReplacement
     {
         NoLinks(plan.Root);if(!Inside(plan.Program,plan.Root)||plan.Files.Count==0)throw new IOException("更新计划无效，请重新打开更新窗口。");
         if(VolumeRoot(plan.Root)&&(plan.Files.Count!=1||!plan.Files[0].Target.Equals(plan.Program,StringComparison.OrdinalIgnoreCase)||!VolumeRoot(Path.GetDirectoryName(plan.Program)!)))throw new IOException("根目录更新仅能替换指定主程序，不能写入其他文件。");
+        var checkedFiles=new List<PortableReplacementFile>(plan.Files.Count);
         foreach(var file in plan.Files){
+            ct.ThrowIfCancellationRequested();
             NoLinks(file.Target);NoLinks(file.Source);if(!Inside(file.Target,plan.Root)||file.Source.Equals(file.Target,StringComparison.OrdinalIgnoreCase))throw new IOException("更新文件越过软件目录。");
             if(file.SourceHash.Length==0||Hash(file.Source)!=file.SourceHash)throw new IOException("新版文件已变化，请重新下载并核对更新文件。");
-            if(File.Exists(file.Target)!=file.Exists||file.Exists&&Hash(file.Target)!=file.OriginalHash)throw new IOException("原程序文件已变化，请重新读取更新计划。");
+            if(File.Exists(file.Target)!=file.Exists)throw new IOException("原程序文件已变化，请重新读取更新计划。");
+            if(file.LockedStamp is {} stamp && Stamp(file.Target)!=stamp)throw new IOException("等待关闭期间原程序文件已变化，请重新读取更新计划。");
+            var hash=file.Exists?Hash(file.Target):"";
+            if(file.LockedStamp==null?hash!=file.OriginalHash:Stamp(file.Target)!=file.LockedStamp)throw new IOException("原程序文件已变化，请重新读取更新计划。");
             if(file.Exists){using var access=new FileStream(file.Target,FileMode.Open,FileAccess.ReadWrite,FileShare.None);}
+            checkedFiles.Add(file.LockedStamp==null?file:file with{OriginalHash=hash,LockedStamp=null});
         }
+        plan=plan with{Files=checkedFiles};
         var staging=Path.Combine(plan.Root,".gitstar-update-"+Guid.NewGuid().ToString("N"));var fresh=Path.Combine(staging,"new");var rollback=Path.Combine(staging,"old");var committed=new List<PortableReplacementFile>();var created=new List<string>();var keepStaging=false;
         try{
             Directory.CreateDirectory(fresh);Directory.CreateDirectory(rollback);

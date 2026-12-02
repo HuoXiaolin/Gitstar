@@ -32,7 +32,7 @@ public static class InstalledVersion
         if(score>0 && file.Path.Equals(preferred,StringComparison.OrdinalIgnoreCase))score+=200;
         return score;
     }
-    public static VersionEvidence Resolve(string app,string registered,IEnumerable<ProgramVersion> files,string preferred="",bool preferredTrusted=false)
+    public static VersionEvidence Resolve(string app,string registered,IEnumerable<ProgramVersion> files,string preferred="",bool preferredTrusted=false,string registeredProgram="")
     {
         var ranked=files.Select(f=>(File:f,Score:Score(app,f,preferred,preferredTrusted))).Where(f=>f.Score>0).OrderByDescending(f=>f.Score).ToArray();
         if(ranked.Length>0 && (ranked.Length==1||ranked[0].Score>ranked[1].Score)){
@@ -41,6 +41,15 @@ public static class InstalledVersion
             var version=application.Length>0?application:product.Length>0?product:numeric;
             var source=application.Length>0?file.ApplicationVersionSource:product.Length>0?"程序产品版本":"程序文件版本";
             if(file.ApplicationDeclarationsConflict)return new("未知","应用版本声明不一致，请核对",file.Path){Details=file.ApplicationDeclarations,NeedsReview=true};
+            // A fixed Windows version may contain just the product line. Prefer a dated revision
+            // from this file, then from a live uninstall entry naming this very executable.
+            var detailed = observations.FirstOrDefault(item => InstallerVersionRules.DetailsSameBase(item.Version, version)
+                && (item.Source != "安装登记版本" || file.Path.Equals(registeredProgram, StringComparison.OrdinalIgnoreCase)));
+            if (detailed.Version != null)
+            {
+                version = detailed.Version;
+                source = detailed.Source == "安装登记版本" ? "程序版本与同路径安装登记核对" : detailed.Source;
+            }
             // Product and file versions can intentionally use different numbering schemes.
             // Keep both observations without confusing a Windows build number with the app version.
             if(version.Length>0)return new(version,source,file.Path){Details=string.Join("\n",observations.Select(item=>item.Source+"："+item.Version))};

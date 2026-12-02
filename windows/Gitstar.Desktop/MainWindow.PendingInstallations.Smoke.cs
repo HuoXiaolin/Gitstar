@@ -105,8 +105,28 @@ public partial class MainWindow
                 });
         }
 
+        const string datedVersion = "v1.7.8-1-20261201";
+        var datedAsset = stableName with { Id=17, Name="Editor-win-x64-"+datedVersion+".exe" };
+        var datedRelease = first.Release with { Id=55, Tag=datedVersion, Assets=[datedAsset] };
+        releases=[datedRelease];
+        var datedPath=Path.Combine(root,datedAsset.Name);
+        File.WriteAllBytes(datedPath,bytes);
+        await RecordPackage(datedRelease,datedAsset,datedPath,root,CancellationToken.None);
+        var previousApp=first.Update.App with{Version="1.7.8-1-20261120"};
+        var datedPending=PendingInstallationRules.Create(packages.Single(p=>p.Path==datedPath),previousApp,first.Update.Binding) with{TargetVersion="1.7.8"};
+        pendingInstallations=[datedPending];SavePendingInstallations();installed=[previousApp];installedFresh=false;LoadPendingInstallations();
+        var restoredDated=pendingInstallations.Single().TargetVersion==datedVersion;
+        var scans=0;
+        matchedScanSmoke=_=>Task.FromResult(new List<InstalledApp>{++scans==1?previousApp:previousApp with{Version=datedVersion.TrimStart('v')}});
+        try{
+            var verified=await RecheckInstaller(datedPending,settings.Account,first.Transfer,CancellationToken.None);
+            LoadPendingInstallations();
+            var delayedVerified=restoredDated && scans==2 && verified?.Version==datedVersion[1..] && updates.Count==0 && pendingInstallations.Count==0
+                && TasksPendingDot.Visibility==Visibility.Collapsed && File.Exists(datedPath);
+            if(!delayedVerified)throw new IOException("A delayed dated update was not reconciled across the card, pending entry and restart");
+        }finally{matchedScanSmoke=null;}
         var passed=initial&&widthOK&&closedRetains&&loaded&&reopened&&mixedCloseRetains&&installerExitNotCompletion&&installedRemoved&&staleResponseIgnored&&newerRemoved&&noResurrection&&changedFileBlocked&&aliasRetargeted&&installedAliasCleared&&rebuiltShown&&rebuiltSelected;
-        File.WriteAllText(Path.ChangeExtension(path,".pending-installations.json"),JsonSerializer.Serialize(new{Passed=passed,DownloadsReleaseTaskResources=initial,RowActionsFit=widthOK,ClosingRetainsEntries=closedRetains,DurableReload=loaded,TasksEntryReopens=reopened,TemporaryQuestionsDoNotDeleteInstallations=mixedCloseRetains,InstallerExitAloneKeepsEntry=installerExitNotCompletion,VerifiedInstalledRemovesEntry=installedRemoved,NewerReleaseRemovesEntryButPreservesFile=newerRemoved,NoLegacyResurrection=noResurrection,ChangedFileCannotExecute=changedFileBlocked,AliasRetargetedOnReload=aliasRetargeted,InstalledAliasClearsPendingBadgeAndDuplicateUpdate=installedAliasCleared,RebuiltPreferredInstallerStillOffered=rebuiltShown,UpdateCardAndPickerAgree=rebuiltSelected,RealInstallerStarted=false,RealNetworkUsed=false}));
+        File.WriteAllText(Path.ChangeExtension(path,".pending-installations.json"),JsonSerializer.Serialize(new{Passed=passed,LegacyDatedTargetRestored=restoredDated,ChecksUntilDatedInstallationVerified=scans,DownloadsReleaseTaskResources=initial,RowActionsFit=widthOK,ClosingRetainsEntries=closedRetains,DurableReload=loaded,TasksEntryReopens=reopened,TemporaryQuestionsDoNotDeleteInstallations=mixedCloseRetains,InstallerExitAloneKeepsEntry=installerExitNotCompletion,VerifiedInstalledRemovesEntry=installedRemoved,NewerReleaseRemovesEntryButPreservesFile=newerRemoved,NoLegacyResurrection=noResurrection,ChangedFileCannotExecute=changedFileBlocked,AliasRetargetedOnReload=aliasRetargeted,InstalledAliasClearsPendingBadgeAndDuplicateUpdate=installedAliasCleared,RebuiltPreferredInstallerStillOffered=rebuiltShown,UpdateCardAndPickerAgree=rebuiltSelected,RealInstallerStarted=false,RealNetworkUsed=false}));
         if(!passed)throw new IOException("Persistent installation regression");
     }
     private async Task PendingSelectionSmoke(string path)
