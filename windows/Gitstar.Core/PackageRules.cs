@@ -18,10 +18,18 @@ public static class PackageRules
     public static bool SameDownload(ReleaseDownload a,ReleaseDownload b)=>a.Release.Repository.Equals(b.Release.Repository,StringComparison.OrdinalIgnoreCase)&&(Rules.CompareVersions(a.Release.Tag,b.Release.Tag)==0||a.Release.Tag.Equals(b.Release.Tag,StringComparison.OrdinalIgnoreCase))&&a.Release.Prerelease==b.Release.Prerelease&&a.Asset.Name.Equals(b.Asset.Name,StringComparison.OrdinalIgnoreCase)&&a.Asset.Size==b.Asset.Size&&a.Asset.Digest==b.Asset.Digest;
     public static bool SameVersion(DownloadedPackage package,Release release,Asset asset)=>package.Repository.Equals(release.Repository,StringComparison.OrdinalIgnoreCase)&&package.AssetName.Equals(asset.Name,StringComparison.OrdinalIgnoreCase)&&package.Prerelease==release.Prerelease&&(Rules.CompareVersions(package.Tag,release.Tag)==0||package.Tag.Equals(release.Tag,StringComparison.OrdinalIgnoreCase));
 
+    // An official tag identifies the same release across the public page and API caches.
+    public static bool SameRelease(DownloadedPackage package, Release release) =>
+        package.Repository.Equals(release.Repository, StringComparison.OrdinalIgnoreCase) && package.Prerelease == release.Prerelease
+        && package.Tag == release.Tag && (package.ReleaseId == release.Id || package.ReleaseId < 0 || release.Id < 0);
+
     public static bool MatchesAttachment(DownloadedPackage package, Release release, Asset asset)
     {
-        return SameVersion(package, release, asset) && package.ReleaseId == release.Id && package.Size == asset.Size
-            && (string.IsNullOrEmpty(asset.Digest) || asset.Digest.Equals("sha256:" + package.Sha256, StringComparison.OrdinalIgnoreCase));
+        if (!SameVersion(package, release, asset)) return false;
+        var matchesDigest = asset.Digest?.Equals("sha256:" + package.Sha256, StringComparison.OrdinalIgnoreCase) == true;
+        if (asset.SizeIsApproximate || package.ReleaseId != release.Id)
+            return SameRelease(package, release) && matchesDigest && (asset.SizeIsApproximate || package.Size == asset.Size);
+        return package.Size == asset.Size && (string.IsNullOrEmpty(asset.Digest) || matchesDigest);
     }
 
     public static string Family(string name)

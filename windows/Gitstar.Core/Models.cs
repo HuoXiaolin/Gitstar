@@ -1,6 +1,9 @@
 namespace Gitstar.Core;
 
-public record Asset(long Id, string Name, long Size, string Url, string? Digest);
+public record Asset(long Id, string Name, long Size, string Url, string? Digest)
+{
+    public bool SizeIsApproximate { get; init; }
+}
 public record Release(long Id, string Repository, string Tag, string Name, string Body, bool Prerelease, DateTimeOffset Published, string Url, List<Asset> Assets)
 {
     public bool IsLatest {get;init;}
@@ -79,6 +82,7 @@ public record DownloadedPackage(string Repository,long ReleaseId,string Tag,bool
 public record UpdateCandidate(InstalledApp App, Binding Binding, Release Release, Asset? Asset)
 {
     public string TargetVersion { get; init; } = Release.Tag;
+    public bool PublicPageOnly { get; init; }
 }
 public class Operation
 {

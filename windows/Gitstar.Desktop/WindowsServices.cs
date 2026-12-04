@@ -69,13 +69,22 @@ public static partial class WindowsServices
         // The temporary name is independent of the attachment name. An author may publish A.partial
         // while A is downloading, and existing files must never be treated as our scratch storage.
         try{
+            var verifiedAsset=asset;
             using(var response=await api.AssetResponse(release.Repository,asset,ct)) {
+                if(asset.SizeIsApproximate){
+                    var length=response.Content.Headers.ContentLength;
+                    if(response.Content.Headers.ContentType?.MediaType is "text/html" or "application/xhtml+xml")
+                        throw new IOException("GitHub 返回了网页，未保存为安装包。");
+                    if(length is <=0 || (length==null && string.IsNullOrEmpty(asset.Digest)))
+                        throw new IOException("未能取得安装包准确大小或 SHA-256，暂不能核对下载。");
+                    verifiedAsset=asset with{Size=length??0,SizeIsApproximate=length==null};
+                }
                 await using var input=await response.Content.ReadAsStreamAsync(ct);
                 await using var output=new FileStream(partial,FileMode.CreateNew,FileAccess.Write,FileShare.Read,65536,true);ownsPartial=true;
                 var buffer=new byte[65536]; long count=0; int n;
-                while((n=await input.ReadAsync(buffer,ct))>0) { count+=n; if(count>asset.Size)throw new IOException("下载体积超过 GitHub 声明值。"); await output.WriteAsync(buffer.AsMemory(0,n),ct); progress(count,asset.Size); }
+                while((n=await input.ReadAsync(buffer,ct))>0) { count+=n; if(!verifiedAsset.SizeIsApproximate&&count>verifiedAsset.Size)throw new IOException("下载体积超过 GitHub 声明值。"); await output.WriteAsync(buffer.AsMemory(0,n),ct); progress(count,verifiedAsset.Size); }
             }
-            verifying?.Invoke();if(!await VerifyDownload(partial,asset,ct,allowSizeOnly:true))throw new IOException("安装包大小或 SHA-256 校验失败，未启动安装器。");
+            verifying?.Invoke();if(!await VerifyDownload(partial,verifiedAsset,ct,allowSizeOnly:true))throw new IOException("安装包大小或 SHA-256 校验失败，未启动安装器。");
             ct.ThrowIfCancellationRequested();
             if(File.Exists(path)){if(replaceManaged==null || !await replaceManaged(ct))throw new IOException("旧安装包已变化，未替换，请重新核对同名文件。");ct.ThrowIfCancellationRequested();File.Move(partial,path,true);}else File.Move(partial,path,false);return path;
         }finally{
@@ -87,8 +96,9 @@ public static partial class WindowsServices
     private static async Task<bool> VerifyDownload(string path,Asset asset,CancellationToken ct,bool allowSizeOnly)
     {
         ct.ThrowIfCancellationRequested();
-        if(new FileInfo(path).Length!=asset.Size)return false;
-        if(string.IsNullOrEmpty(asset.Digest))return allowSizeOnly; // Only a freshly downloaded stream can use size-only verification.
+        var length=new FileInfo(path).Length;
+        if(asset.SizeIsApproximate?length<=0:length!=asset.Size)return false;
+        if(string.IsNullOrEmpty(asset.Digest))return allowSizeOnly&&!asset.SizeIsApproximate; // Only a fresh stream with an exact size can use size-only verification.
         if(!asset.Digest.StartsWith("sha256:",StringComparison.OrdinalIgnoreCase))throw new IOException("该安装包的摘要算法暂不支持。");
         await using var stream=File.OpenRead(path); var hash=Convert.ToHexString(await SHA256.HashDataAsync(stream,ct)); return hash.Equals(asset.Digest[7..],StringComparison.OrdinalIgnoreCase);
     }

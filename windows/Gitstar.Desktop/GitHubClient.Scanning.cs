@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 namespace Gitstar.Desktop;
 
+internal sealed record SoftwareReleaseCheck(IReadOnlyList<Release> Releases, bool LatestOnly = false, PublicReleaseVersion? PublicVersion = null);
+
 public sealed partial class GitHubClient
 {
     private readonly object releaseCacheSync=new();
@@ -18,11 +20,46 @@ public sealed partial class GitHubClient
         }
         return null;
     }
-    public async Task<List<Release>> Releases(string repo,CancellationToken ct,IEnumerable<Binding>? bindings=null)
+    public Task<List<Release>> Releases(string repo,CancellationToken ct,IEnumerable<Binding>? bindings=null) =>
+        ReadReleases(repo, ct, bindings, checkLatest: true);
+
+    internal async Task<SoftwareReleaseCheck> CheckSoftwareReleases(string repo, CancellationToken ct, IReadOnlyList<Binding> bindings,
+        bool includeHistory = false)
+    {
+        Validate(repo);
+        var stableOnly = Token.Length == 0 && bindings.Where(binding => binding.Repository.Equals(repo, StringComparison.OrdinalIgnoreCase))
+            .All(UsesStandardRelease);
+        try
+        {
+            if (stableOnly && !includeHistory && await LatestStableRelease(repo, ReleaseSignature(repo, bindings), ct) is {} latest)
+                return new([latest], LatestOnly: true);
+            return new(await ReadReleases(repo, ct, bindings, checkLatest: includeHistory || !stableOnly));
+        }
+        catch (GitHubRateLimitException error) when (stableOnly)
+        {
+            var version = await PublicLatestRelease(repo, error.RetryAt ?? DateTimeOffset.UtcNow.AddMinutes(1), ct);
+            if (version != null) return new([], PublicVersion: version);
+            throw;
+        }
+    }
+
+    internal static bool UsesStandardRelease(Binding binding) => !binding.IncludePrerelease && binding.TagPrefix.Length == 0;
+
+    internal DateTimeOffset LastPublicSoftwareCheck(string repo) =>
+        ReadScanPage(repo.ToLowerInvariant() + "/software-checked")?.CheckedAt ?? DateTimeOffset.MinValue;
+
+    internal void RecordPublicSoftwareCheck(string repo) =>
+        SaveScanPage(repo.ToLowerInvariant() + "/software-checked", new("", "", 0, []) { CheckedAt = DateTimeOffset.UtcNow });
+
+    private static string ReleaseSignature(string repo, IEnumerable<Binding> bindings) =>
+        "version-selection-v3-100\n"+string.Join("\n",bindings.Where(b=>b.Repository.Equals(repo,StringComparison.OrdinalIgnoreCase))
+            .Select(b=>b.TagPrefix).Append("").Distinct().Order(StringComparer.Ordinal));
+
+    private async Task<List<Release>> ReadReleases(string repo,CancellationToken ct,IEnumerable<Binding>? bindings,bool checkLatest)
     {
         Validate(repo);var subscriptions=bindings?.ToArray()??[];
         const int pageSize=100;
-        var signature="version-selection-v3-100\n"+string.Join("\n",subscriptions.Where(b=>b.Repository.Equals(repo,StringComparison.OrdinalIgnoreCase)).Select(b=>b.TagPrefix).Append("").Distinct().Order(StringComparer.Ordinal));
+        var signature=ReleaseSignature(repo,subscriptions);
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(ct);var token=lifetime.Token;
         var selected=new ReleaseCandidates(repo,subscriptions);var sync=new object();
         async Task<ReleasePage> Page(int number)
@@ -49,6 +86,6 @@ public sealed partial class GitHubClient
             // A full final page is probed once more to catch additions beyond a cached boundary.
             if(tail.Count>=pageSize)for(var number=end+1;;number++){var page=await Page(number);if(page.Count<pageSize)break;}
         }
-        await Task.WhenAll(Latest(),Pages());return selected.Values;
+        await Task.WhenAll(checkLatest?Latest():Task.CompletedTask,Pages());return selected.Values;
     }
 }

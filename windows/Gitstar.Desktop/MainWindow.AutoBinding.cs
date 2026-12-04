@@ -56,7 +56,7 @@ public partial class MainWindow
             .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToList();
 
         var form = new Form(this, "自动匹配 / 批量关联", 1030, 700);
-        var searchStatus = ProjectText("勾选软件后可批量搜索 GitHub。选择仓库后统一确认关联。", 12, true);
+        var searchStatus = ProjectText("勾选软件后可批量搜索 GitHub，也可粘贴仓库地址。确认后先保存关联，再检查版本。", 12, true);
         searchStatus.Margin = new Thickness(0, 5, 0, 9);
         searchStatus.TextWrapping = TextWrapping.Wrap;
         System.Windows.Automation.AutomationProperties.SetLiveSetting(searchStatus, System.Windows.Automation.AutomationLiveSetting.Polite);
@@ -276,7 +276,7 @@ public partial class MainWindow
             catch (GitHubRateLimitException error)
             {
                 reason = error.Message;
-                heading = "GitHub 搜索受限，请稍后重试。" + reason;
+                heading = "GitHub 搜索受限。" + reason + " 已知地址可直接粘贴关联。";
                 stopped = true;
             }
             catch (Exception error)
@@ -298,56 +298,90 @@ public partial class MainWindow
 
     private async Task ApplyBatchBindings(IReadOnlyList<MatchRow> selected, string account)
     {
-        await Execute("关联", $"批量关联 {selected.Count} 个软件", async ct =>
+        if (quitting || exit || account != CacheKey) return;
+        var saved = new List<SoftwareBinding>();
+        foreach (var row in selected)
         {
-            var validated = new Dictionary<string, Repository>(StringComparer.OrdinalIgnoreCase);
+            if (settings.Bindings.Any(binding => InstalledVersion.Find([row.App], binding.AppId) != null)) continue;
+            var address = RepositoryLookup.Address(row.Repository);
+            if (address.Length == 0) continue;
+            var binding = new SoftwareBinding { AppId = row.App.Id, Repository = address };
+            InstalledIdentity.Remember(binding, row.App);
+            settings.Bindings.Add(binding);
+            saved.Add(binding);
+        }
+        if (saved.Count == 0)
+        {
+            model.Status = "所选软件已有本机关联。";
+            return;
+        }
+        Save();
+        PlanUpdates();
+        Display();
+
+        var client = api;
+        var guest = client.Token.Length == 0;
+        var names = saved.Select(binding => binding.Repository).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(name => !FollowLists.IsRemoved(settings, name)).ToArray();
+        if (names.Length == 0)
+        {
+            model.Status = $"已保存 {saved.Count} 项关联。请从关注历史恢复相应仓库后检查更新。";
+            return;
+        }
+        var savedStatus = $"已保存 {saved.Count} 项关联";
+        model.Status = savedStatus + " · 等待检查版本";
+        await Execute("关联", $"{savedStatus}，检查版本", async ct =>
+        {
+            var operation = currentOperation.Value!;
+            operation.Results.Add("成功：" + savedStatus);
+            var rules = settings.Bindings.Select(binding => binding.Snapshot()).ToArray();
             var failures = new List<string>();
-            var added = 0;
-            foreach (var row in selected)
+            GitHubRateLimitException? limit = null;
+            var checkedCount = 0;
+            var publicCount = 0;
+            async Task Check(string name, CancellationToken token)
             {
-                ct.ThrowIfCancellationRequested();
-                if (account != CacheKey) throw new OperationCanceledException("账号已改变。");
-                model.Status = "正在关联：" + row.Name;
+                if (!guest && limit != null) return;
+                model.Status = $"{savedStatus} · 正在检查 {checkedCount}/{names.Length} 个仓库";
                 try
                 {
-                    if (!validated.TryGetValue(row.Repository, out var info))
-                    {
-                        info = repositories.FirstOrDefault(repo => repo.FullName.Equals(row.Repository, StringComparison.OrdinalIgnoreCase))
-                            ?? await api.Repo(row.Repository, ct);
-                        ct.ThrowIfCancellationRequested();
-                        if (account != CacheKey) throw new OperationCanceledException("账号已改变。");
-                        validated[row.Repository] = info;
-                        if (!repositories.Any(repo => repo.FullName.Equals(info.FullName, StringComparison.OrdinalIgnoreCase)))
-                            repositories.Add(info);
-                    }
-                    if (!settings.Bindings.Any(binding => InstalledVersion.Find([row.App], binding.AppId) != null))
-                    {
-                        var binding = new SoftwareBinding { AppId = row.App.Id, Repository = info.FullName };
-                        InstalledIdentity.Remember(binding, row.App);
-                        settings.Bindings.Add(binding);
-                        Save();
-                        added++;
-                    }
-                    if (!releases.Any(release => release.Repository.Equals(info.FullName, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        var found = await api.Releases(info.FullName, ct, settings.Bindings);
-                        ct.ThrowIfCancellationRequested();
-                        if (account != CacheKey) throw new OperationCanceledException("账号已改变。");
-                        releases.AddRange(found);
-                        SaveCache();
-                    }
+                    var started = DateTimeOffset.UtcNow;
+                    var check = await client.CheckSoftwareReleases(name, token, rules);
+                    token.ThrowIfCancellationRequested();
+                    if (exit || quitting || account != CacheKey || client != api) throw new OperationCanceledException(token);
+                    ApplySoftwareReleases(name, check, started);
+                    checkedCount++;
+                    if (check.PublicVersion != null) publicCount++;
+                }
+                catch (GitHubRateLimitException error)
+                {
+                    limit ??= error;
+                    if (guest) ScheduleGuestSoftwareCheck(error.RetryAt);
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
-                    failures.Add(row.Name + "：" + error.Message);
+                    failures.Add(name + "：" + error.Message);
                 }
             }
-            SaveCache();
-            RebuildGroups();
-            PlanUpdates();
-            Display();
-            model.Status = $"批量关联完成 · 新增 {added} 项 · {updates.Count} 个软件可更新"
-                + (failures.Count > 0 ? $" · {failures.Count} 项待处理：" + string.Join("；", failures.Take(3)) : "");
+            try { await RepositoryChecks.Run(names, Check, ct, concurrency: 4); }
+            finally
+            {
+                if (!quitting && account == CacheKey)
+                {
+                    SaveCache();
+                    RebuildGroups(false);
+                    PlanUpdates();
+                    Display();
+                }
+            }
+            var pending = names.Length - checkedCount - failures.Count;
+            if (limit != null) operation.Results.Add($"待处理：{pending} 个仓库待检查。{limit.Message}");
+            if (publicCount > 0) operation.Results.Add($"成功：从公开发布页核对 {publicCount} 个正式版。");
+            foreach (var failure in failures) operation.Results.Add("待处理：" + failure);
+            model.Status = savedStatus + (checkedCount > 0 ? $" · 已检查 {checkedCount} 个仓库" : "")
+                + (publicCount > 0 ? $" · {publicCount} 个仓库的版本来自公开发布页" : "")
+                + (limit != null ? $" · {pending} 个仓库待补查。{limit.Message}" : "")
+                + (failures.Count > 0 ? $" · {failures.Count} 个仓库暂未核对，可点「检查更新」。" + string.Join("；", failures.Take(2)) : "");
         });
     }
 }

@@ -3,7 +3,13 @@ namespace Gitstar.Core;
 
 public static class InstallerVersionRules
 {
-    private static string Raw(string tag, string prefix) => tag.StartsWith(prefix, StringComparison.Ordinal) ? tag[prefix.Length..] : tag;
+    private static readonly Regex LabelledVersion = new(@"^[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z][A-Za-z0-9]*)*[-_/](?<version>[vV]?\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$");
+    public static string VersionFromTag(string tag, string prefix = "")
+    {
+        if (prefix.Length > 0) return tag.StartsWith(prefix, StringComparison.Ordinal) ? tag[prefix.Length..] : tag;
+        var match = LabelledVersion.Match(tag);
+        return match.Success ? match.Groups["version"].Value : tag;
+    }
     private static string NumericVersion(string version) => version.Trim().TrimStart('v', 'V').Split('-', '+')[0];
     private static bool IsPreview(string version) => version.Split('+')[0].Contains('-');
 
@@ -70,7 +76,7 @@ public static class InstallerVersionRules
 
     public static string Target(Release release, Binding binding, Asset? asset = null)
     {
-        var raw = Raw(release.Tag, binding.TagPrefix);
+        var raw = VersionFromTag(release.Tag, binding.TagPrefix);
         if (asset != null) return PreferDeclared(AttachmentVersion(asset, raw, release.Assets), raw);
 
         var versions = release.Assets.Where(Rules.IsWindowsInstallCandidate)
@@ -84,7 +90,7 @@ public static class InstallerVersionRules
 
     public static string Target(DownloadedPackage package, Binding binding, Release? release = null, string? savedTarget = null)
     {
-        var raw = Raw(package.Tag, binding.TagPrefix);
+        var raw = VersionFromTag(package.Tag, binding.TagPrefix);
         var attachments = release != null && release.Id == package.ReleaseId && release.Tag == package.Tag
             && release.Repository.Equals(package.Repository, StringComparison.OrdinalIgnoreCase) ? release.Assets : [];
         var asset = new Asset(0, package.AssetName, package.Size, "", "sha256:" + package.Sha256);
@@ -101,7 +107,7 @@ public static class InstallerVersionRules
     public static List<Asset> Recommended(Release release, IEnumerable<Asset> assets, string pattern = "", string tagPrefix = "", bool? host64Bit = null)
     {
         var all = assets.ToList();
-        var raw = Raw(release.Tag, tagPrefix);
+        var raw = VersionFromTag(release.Tag, tagPrefix);
         if (release.Prerelease || IsPreview(raw) || Rules.CompareVersions(raw, raw) == null) return all;
 
         var candidates = all.Select(asset => (Asset: asset, Version: AttachmentVersion(asset, raw, release.Assets))).ToArray();

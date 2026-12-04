@@ -45,7 +45,7 @@ public partial class MainWindow
         RefreshPendingInstallationRows();UpdatePendingDownloadBadge();return saved;
     }
 
-    private void ReconcilePendingInstallations(string? checkedRepository=null,IEnumerable<Release>? freshReleases=null,DateTimeOffset? checkStarted=null)
+    private void ReconcilePendingInstallations(string? checkedRepository=null,IEnumerable<Release>? freshReleases=null,DateTimeOffset? checkStarted=null,bool latestOnly=false)
     {
         if (exit || quitting) return;
         var fresh = freshReleases?.ToArray();
@@ -56,6 +56,7 @@ public partial class MainWindow
             var previous = pendingInstallations[index];
             var item = ResolvePendingTarget(previous);
             var superseded = fresh != null && (checkStarted == null || item.Added <= checkStarted)
+                && (!latestOnly || (!item.Package.Prerelease && GitHubClient.UsesStandardRelease(item.Binding)))
                 && item.Package.Repository.Equals(checkedRepository, StringComparison.OrdinalIgnoreCase) && PendingInstallationRules.Superseded(item, fresh);
             if (PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh) || superseded)
             {
@@ -83,8 +84,13 @@ public partial class MainWindow
         UpdatePendingDownloadBadge();
     }
 
-    private Release? FindPackageRelease(DownloadedPackage package) => releases.FirstOrDefault(release => release.Id == package.ReleaseId
-        && release.Tag == package.Tag && release.Repository.Equals(package.Repository, StringComparison.OrdinalIgnoreCase));
+    private Release? FindPackageRelease(DownloadedPackage package)
+    {
+        var official = releases.FirstOrDefault(release => PackageRules.SameRelease(package, release));
+        if (official != null) return official;
+        return publicSoftwareVersions.TryGetValue(package.Repository, out var version) && version.Details is {} details
+            && PackageRules.SameRelease(package, details) ? details : null;
+    }
 
     private PendingInstallation ResolvePendingTarget(PendingInstallation item)
     {

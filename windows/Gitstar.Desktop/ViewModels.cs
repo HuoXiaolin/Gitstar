@@ -32,8 +32,8 @@ public sealed class Card : Observable
     public DateTimeOffset? RepositoryUpdated {get;init;}
     public bool ShowRepositoryUpdated {get;init;}
     public DateTimeOffset SortTime=>ShowRepositoryUpdated?RepositoryUpdated??DateTimeOffset.MinValue:Release.Published;
-    public string Date => ShowRepositoryUpdated?RepositoryUpdated is {} updated?$"仓库更新 {updated.ToLocalTime():yyyy-MM-dd HH:mm}":"更新时间待同步":Release.Date;
-    public string DateHint=>$"发布时间：{Release.Date}\n仓库更新时间：{(RepositoryUpdated is {} updated?updated.ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"尚无缓存，点击检查更新后获取")}\n更新时间使用 GitHub 仓库的 updated_at，与版本发布时间分别记录。";
+    public string Date => Release.Id<=0&&Release.Published==DateTimeOffset.MinValue?"公开发布页":ShowRepositoryUpdated?RepositoryUpdated is {} updated?$"仓库更新 {updated.ToLocalTime():yyyy-MM-dd HH:mm}":"更新时间待同步":Release.Date;
+    public string DateHint=>Release.Id<=0?"版本来自 GitHub 公开发布页。":$"发布时间：{Release.Date}\n仓库更新时间：{(RepositoryUpdated is {} updated?updated.ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"尚无缓存，点击检查更新后获取")}\n更新时间使用 GitHub 仓库的 updated_at，与版本发布时间分别记录。";
     public static IOrderedEnumerable<Card> Order(IEnumerable<Card> cards)=>cards.OrderByDescending(c=>c.SortTime).ThenByDescending(c=>c.Release.Published).ThenBy(c=>c.Repository,StringComparer.OrdinalIgnoreCase);
     internal static void Reconcile(ObservableCollection<Card> current,IReadOnlyList<Card> desired)
     {
@@ -49,7 +49,7 @@ public sealed class Card : Observable
     }
     private string? summary;
     public string Summary => summary ??= ReleasePreview.Create(Release.Body,Release.Tag);
-    public string Action => Update==null ? "保存安装包" : Update.App.Portable?"下载便携新版":Update.Asset?.Name.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)==true ? "获取便携新版" : "下载并安装";
+    public string Action => Update==null ? "保存安装包" : Update.PublicPageOnly ? "打开发布页" : Update.App.Portable?"下载便携新版":Update.Asset?.Name.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)==true ? "获取便携新版" : "下载并安装";
     public string Accent => Update!=null ? "#168673" : "#386AC6";
 }
 public sealed class TransferState : Observable

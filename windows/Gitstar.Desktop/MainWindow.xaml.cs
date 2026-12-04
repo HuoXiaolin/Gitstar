@@ -89,7 +89,14 @@ public partial class MainWindow : Window
         menu.Items.Add("彻底退出",null,(_,_)=>Dispatcher.Invoke(RequestExit));tray.ContextMenuStrip=menu;
         Closing+=OnClosing;
         ConfigureBackgroundMemory();
-        timer.Tick+=async(_,_)=>{if(!RefreshSchedule.CanStartAutomatic(refreshing,busy,batchPublishing,quitting,clearingCache))return;if(NotificationSchedule.IsDue(settings.NotificationIntervalMinutes,noticeLastAttempt,DateTimeOffset.UtcNow))_=RefreshNotificationBadge();if(RefreshSchedule.IsDue(settings.RefreshIntervalHours,settings.LastCheck,lastAttempt,DateTimeOffset.UtcNow))await RefreshAsync(true);};
+        timer.Tick+=async(_,_)=>{
+            if(!RefreshSchedule.CanStartAutomatic(refreshing,busy,batchPublishing,quitting,clearingCache))return;
+            var now=DateTimeOffset.UtcNow;
+            if(NotificationSchedule.IsDue(settings.NotificationIntervalMinutes,noticeLastAttempt,now))_=RefreshNotificationBadge();
+            if(api.Token.Length==0&&settings.RefreshIntervalHours>0&&guestSoftwareRetryAt<=now){
+                guestSoftwareRetryAt=null;await RefreshAsync(true,matchedOnly:true);
+            }else if(RefreshSchedule.IsDue(settings.RefreshIntervalHours,settings.LastCheck,lastAttempt,now))await RefreshAsync(true);
+        };
         Loaded+=async(_,_)=>await InitializeSessionAsync();
     }
     internal async Task InitializeSessionAsync()
@@ -143,6 +150,11 @@ public partial class MainWindow : Window
     private void SaveOperations()=>store.Set(OperationsKey,operations);
     private void SwitchOperations(){operations.Clear();operations.AddRange(store.Get(OperationsKey,new List<Operation>()));}
     private void LoadCache() {
+        publicSoftwareVersions.Clear();guestSoftwareRetryAt=null;
+        if(api.Token.Length==0)
+            foreach(var entry in store.Get(CacheKey+"/public-software-releases",new Dictionary<string,PublicReleaseVersion>()))
+                if(settings.Bindings.Any(binding=>binding.Repository.Equals(entry.Key,StringComparison.OrdinalIgnoreCase))
+                    && !FollowLists.IsRemoved(settings,entry.Key))publicSoftwareVersions.Add(entry.Key,entry.Value);
         PathPreferences.Migrate(settings);store.Set("settings",settings);repositories=store.Get(CacheKey+"/repos",new List<Repository>());recentCacheCleared=store.Get(CacheKey+"/recent-cleared",false);
         repositories.RemoveAll(repo => FollowLists.IsRemoved(settings, repo.FullName));
         var saved=store.Get(CacheKey+"/releases",new List<Release>()).Concat(store.Get(CacheKey+"/matched-releases",new List<Release>()))
@@ -156,6 +168,9 @@ public partial class MainWindow : Window
         releases=ReleaseRetention.Compact(releases,settings.Bindings);
         PruneTransfers();
         var bound=settings.Bindings.Select(binding=>binding.Repository).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(api.Token.Length==0)
+            store.Set(CacheKey+"/public-software-releases",publicSoftwareVersions.Where(entry=>bound.Contains(entry.Key)
+                && !FollowLists.IsRemoved(settings,entry.Key)).ToDictionary());
         store.Set(CacheKey+"/repos",repositories.Where(repo => !FollowLists.IsRemoved(settings, repo.FullName)).ToList());
         store.Set(CacheKey+"/releases",recentCacheCleared?new List<Release>():releases);
         store.Set(CacheKey+"/matched-releases",releases.Where(release=>bound.Contains(release.Repository)).ToList());
@@ -166,6 +181,7 @@ public partial class MainWindow : Window
     {
         var account=settings.Account.ToUpperInvariant();
         var retained=releases.Select(release=>(release.Repository.ToUpperInvariant(),release.Id))
+            .Concat(publicSoftwareVersions.Values.Select(version=>version.Details).OfType<Release>().Select(release=>(release.Repository.ToUpperInvariant(),release.Id)))
             .Concat(pendingInstallations.Select(item=>(item.Package.Repository.ToUpperInvariant(),item.Package.ReleaseId))).ToHashSet();
         foreach(var key in transfers.Where(p=>!p.Value.Active && !p.Value.NeedsDetection && (p.Key.Account!=account
             || !retained.Contains((p.Key.Repository,p.Key.ReleaseId)))).Select(p=>p.Key).ToArray())transfers.Remove(key);
@@ -196,13 +212,17 @@ public partial class MainWindow : Window
             if (FollowLists.IsRemoved(settings, binding.Repository)) continue;
             var app = InstalledVersion.Find(installed, binding.AppId);
             if (app == null || app.VersionNeedsReview) continue;
-            var release = Rules.SelectRelease(releases.Where(item => item.Repository.Equals(binding.Repository, StringComparison.OrdinalIgnoreCase)), binding);
+            var release = SelectSoftwareRelease(binding, out var publicPageOnly);
             if (release == null || release.Tag == binding.IgnoredTag) continue;
 
             var asset = app.Portable ? Rules.SelectAsset(release, binding) : DownloadSelectionRules.SelectInstaller(release, binding,
                 DownloadSelectionRules.Find(settings, release.Repository, DownloadPurpose.Install, packages), System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
+            if (release.Id < 0)
+                publicPageOnly = app.Portable
+                    ? PackagePreference.Select(release.Assets, System.Runtime.InteropServices.RuntimeInformation.OSArchitecture, binding.AssetPattern, portable:true)==null
+                    : asset==null;
             var target = InstallerVersionRules.Target(release, binding, app.Portable ? null : asset);
-            if (InstallerVersionRules.Compare(target, app.Version, release.Prerelease) > 0) updates.Add(new(app, binding, release, asset) { TargetVersion = target });
+            if (InstallerVersionRules.Compare(target, app.Version, release.Prerelease) > 0) updates.Add(new(app, binding, release, asset) { TargetVersion = target, PublicPageOnly = publicPageOnly });
         }
         if(tray!=null){tray.Text=$"Gitstar · {updates.Count} 个软件可更新";var old=tray.Icon;tray.Icon=TrayBadge.Create(updates.Count>0);old?.Dispose();}
         ReconcilePendingInstallations();
@@ -307,7 +327,15 @@ public partial class MainWindow : Window
             }catch(OperationCanceledException){}catch(Exception ex){code.Text=ex.Message;}
         };f.ShowDialog();
     }
-    private void Notes_Click(object sender,RoutedEventArgs e) {if((sender as Button)?.Tag is Card c)Form.Notes(this,c.Repository+" · "+c.Release.Tag,c.Release.Body);}
+    private void Notes_Click(object sender,RoutedEventArgs e)
+    {
+        if((sender as Button)?.Tag is not Card card)return;
+        var text=card.Release.Body;
+        if((card.Update?.PublicPageOnly==true||card.Release.Id<0)&&string.IsNullOrWhiteSpace(text))
+            text="暂未读取到发布者的更新说明，可打开 GitHub 发布页查看。";
+        Form.Notes(this,card.Repository+" · "+card.Release.Tag,text,
+            card.Release.Id<=0&&Uri.TryCreate(card.Release.Url,UriKind.Absolute,out var url)&&PublicReleasePage.GitHubUrl(url)?url:null);
+    }
     private void ProjectHome_Click(object sender,RoutedEventArgs e)
     {
         var repository=(sender as Button)?.Tag switch{Card card=>card.Repository,ManagedProject project=>project.FullName,_=>null};if(repository==null)return;
@@ -328,11 +356,12 @@ public partial class MainWindow : Window
     }
     private async Task DownloadCard(Card card,bool bypassPending=false)
     {
+        if(card.Update?.PublicPageOnly==true){WindowsServices.Open(card.Release.Url);return;}
         if(card.Transfer.Active)return;
         if(quitting)return;
         if(card.Update!=null && !installedFresh){await ScanMatchedAsync();PlanUpdates();Display();if(!updates.Any(u=>u.App.Id==card.Update.App.Id && u.Release.Id==card.Release.Id)){model.Status="已复检当前版本，此软件已不需要该更新。";return;}}
         if(card.Transfer.NeedsDetection){await ScanMatchedAsync();PlanUpdates();card.Transfer.Finish("");Display();model.Status="已重新检测实际版本；未完成的更新仍保留在列表。";return;}
-        if(!bypassPending&&card.Update!=null&&pendingInstallations.Any(item=>item.Package.Repository.Equals(card.Repository,StringComparison.OrdinalIgnoreCase)&&item.Package.ReleaseId==card.Release.Id&&PendingInstallationRules.CurrentBinding(item,settings.Bindings,installed)?.AppId==card.Update.App.Id)){OpenDownloadDecisionList();return;}
+        if(!bypassPending&&card.Update!=null&&pendingInstallations.Any(item=>PackageRules.SameRelease(item.Package,card.Release)&&PendingInstallationRules.CurrentBinding(item,settings.Bindings,installed)?.AppId==card.Update.App.Id)){OpenDownloadDecisionList();return;}
         var selection=await ChoosePackage(card);if(selection==null)return;var release=selection.Release;var install=card.Update!=null;
         if(!ConfirmDownloadSettings(selection.Root,selection.Historical))return;
         var purpose=DownloadSelectionRules.Purpose(install,card.Update?.App.Portable==true);var downloadedAssets=new List<Asset>();
@@ -573,6 +602,7 @@ public partial class MainWindow : Window
         settings.Dark=dark;ApplyTheme();
         if(Environment.GetCommandLineArgs().Contains("--self-update")){await SelfUpdateSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--scan-pipeline")){await ScanningSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
+        if(Environment.GetCommandLineArgs().Contains("--guest-software")){await GuestSoftwareSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--session-shutdown")){await SessionShutdownSmoke(path);return;}
         if(Environment.GetCommandLineArgs().Contains("--manual-exit")){await ManualExitSmoke(path);return;}
         if(Environment.GetCommandLineArgs().Contains("--layout-compact")){Width=940;Height=740;}

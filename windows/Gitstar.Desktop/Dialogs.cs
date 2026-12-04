@@ -124,7 +124,14 @@ public sealed class Form : Window
         }
         foreach(var primary in primaryActions.Where(b=>Buttons.Children.Contains(b)).ToArray()){Buttons.Children.Remove(primary);Buttons.Children.Add(primary);}
     }
-    public static void Notes(Window owner,string title,string text) {var f=new Form(owner,title,780,600);var t=f.Text("更新说明（原文）",string.IsNullOrWhiteSpace(text)?"此版本尚未提供更新说明。":text,true);t.IsReadOnly=true;t.MinHeight=260;f.Action("关闭",()=>{f.Close();return Task.CompletedTask;});f.ShowDialog();}
+    public static void Notes(Window owner,string title,string text,Uri? source=null)
+    {
+        var form=new Form(owner,title,780,600);
+        var view=form.Text("更新说明",string.IsNullOrWhiteSpace(text)?"此版本尚未提供更新说明。":text,true);
+        view.IsReadOnly=true;view.MinHeight=260;
+        if(source!=null)form.Action("打开发布页",()=>{WindowsServices.Open(source.AbsoluteUri);return Task.CompletedTask;});
+        form.Action("关闭",()=>{form.Close();return Task.CompletedTask;});form.ShowDialog();
+    }
     public void RenderPreview(string path)=>ContentRendered+=(_,_)=>Dispatcher.BeginInvoke(()=>{
         UpdateLayout();if(sections.Count>0)File.WriteAllText(Path.ChangeExtension(path,".navigation.json"),JsonSerializer.Serialize(new{Selected=selectedSection,Offset=scroll.VerticalOffset,Maximum=scroll.ScrollableHeight}));var root=(FrameworkElement)Content;var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(root);var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));using(var stream=File.Create(path))encoder.Save(stream);Close();
     },System.Windows.Threading.DispatcherPriority.ApplicationIdle);

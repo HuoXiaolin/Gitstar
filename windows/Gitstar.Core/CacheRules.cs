@@ -11,7 +11,7 @@ public static class CacheRules
         var root="cache/"+Account(account);
         return module switch{
             CacheModule.RecentUpdates=>new([root+"/repos",root+"/groups",root+"/releases"],[root+"/http-releases/"]),
-            CacheModule.InstalledApps=>new([root+"/installed",root+"/matched-releases"],[]),
+            CacheModule.InstalledApps=>new([root+"/installed",root+"/matched-releases",root+"/public-software-releases"],[]),
             CacheModule.MyProjects=>new([root+"/my-projects",root+"/my-projects/versions",root+"/my-projects/release-status",root+"/my-projects/synced"],[]),
             CacheModule.Rankings=>new([],["rankings/v1/"]),
             _=>new([],[])

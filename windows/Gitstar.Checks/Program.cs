@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.IO.Compression;
 
 try {
+if(args is ["--public-release-fixtures",var directory]){PublicSoftwareChecks.ReadCapturedPages(directory);return;}
 if(args.FirstOrDefault()=="--portable-process-fixture"&&args.Length==2){
     var ready=args[1]+"."+Environment.ProcessId+".tmp";
     File.WriteAllText(ready,System.Text.Json.JsonSerializer.Serialize(new{Pid=Environment.ProcessId,WorkingDirectory=Environment.CurrentDirectory}));
@@ -268,6 +269,7 @@ UsageStatisticsChecks.Run(Check,root);
 await RepositorySearchChecks.Run(Check);
 await RankingChecks.Run(Check);
 await ScanningChecks.Run(Check,root);
+await PublicSoftwareChecks.Run(Check,root);
 await ReleaseStateChecks.Run(Check,root);
 await SelfUpdateChecks.Run(Check);
 await SelfUpdateInstallChecks.Run(Check,root);
