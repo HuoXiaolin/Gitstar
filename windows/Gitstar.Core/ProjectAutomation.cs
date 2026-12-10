@@ -9,6 +9,7 @@ public record ProjectAutomation(string Repository,string SourceFolder,string Rel
 {
     public List<string>? SelectedAssets {get;init;}
     public string? ManualNotes {get;init;}
+    public bool? FollowSourceRelease {get;init;}
 }
 public record AutomationPlan(string Version,string Tag,bool Prerelease,string VersionFile,string ReleaseFolder,string[] Assets);
 public static class AutomationRules
@@ -16,7 +17,10 @@ public static class AutomationRules
     public const string DefaultAssets="*";
     public static string VersionFile(string source,string release,string name)
     {
-        foreach(var relative in new[]{"Directory.Build.props","windows/Directory.Build.props","package.json","version.txt","VERSION"})if(File.Exists(Path.Combine(source,relative)))return relative;
+        if(Directory.Exists(source))
+            foreach(var relative in new[]{"Directory.Build.props","windows/Directory.Build.props","package.json","version.txt","VERSION"})
+                if(File.Exists(Path.Combine(source,relative)))return relative;
+        if(!Directory.Exists(release))return "";
         var main=Path.Combine(release,name+".exe");return File.Exists(main)?main:"";
     }
     public static string ResolveFile(string source,string file)=>Path.GetFullPath(Path.IsPathRooted(file)?file:Path.Combine(source,file));

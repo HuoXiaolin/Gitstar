@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using Microsoft.Win32;
 namespace Gitstar.Desktop;
 
@@ -12,14 +11,15 @@ public partial class MainWindow
     private bool batchPublishing;
     private void RememberReleaseFileSelection(ManagedProject project,string folder,IEnumerable<string> names)
     {
-        var current=SuggestedAutomation(project);var selected=names.Select(PackageRules.OriginalFileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();var target=Path.GetFullPath(folder);var version=current.VersionFile;
-        if(!Path.GetFullPath(current.ReleaseFolder).Equals(target,StringComparison.OrdinalIgnoreCase)&&Path.IsPathRooted(version)&&Path.GetFullPath(version).StartsWith(Path.GetFullPath(current.ReleaseFolder).TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))version="";
-        if(version.Length==0)version=AutomationRules.VersionFile(current.SourceFolder,target,project.Name);
-        projectAutomation[project.FullName]=current with{ReleaseFolder=target,VersionFile=version,SelectedAssets=selected};SaveProjects();
+        var current=SuggestedAutomation(project);
+        var target=ProjectAutomationPaths.FullPath(folder);
+        var selected=names.Select(PackageRules.OriginalFileName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if(!ProjectAutomationPaths.SamePath(current.ReleaseFolder,target))current=ProjectAutomationPaths.WithRelease(current,target,project.Name);
+        projectAutomation[project.FullName]=current with{SelectedAssets=selected};SaveProjects();
     }
-    private void RenderProjectAutomation(ManagedProject project)
+    private void RenderProjectAutomation(ManagedProject project,ProjectAutomation? config)
     {
-        var section=ProjectSection("同步与发布");var config=projectAutomation.GetValueOrDefault(project.FullName);
+        var section=ProjectSection("同步与发布");
         if(section.Parent is System.Windows.Controls.Border surface){surface.SetResourceReference(BackgroundProperty,"AccentSoft");surface.BorderThickness=new Thickness(0);}
         section.Children.Add(ProjectText(config==null?"配置源码目录、发行目录和版本号来源后，一键提交全部源码变更并发布最新安装包。":"源码："+config.SourceFolder+"\n发行："+config.ReleaseFolder,12,true));
         if(config!=null){section.Children.Add(ProjectText("版本来源："+(config.VersionFile.Length>0?config.VersionFile:"自动读取")+"   ·   "+(config.IncludeInBatch?"参与全部发布":"仅单独发布"),11,true));if(config.SelectedAssets!=null)section.Children.Add(ProjectText("自动上传：按已保存的勾选结果，共 "+config.SelectedAssets.Count+" 个文件；可在“更新”中调整。",11,true));}
@@ -34,9 +34,11 @@ public partial class MainWindow
     }
     private ProjectAutomation SuggestedAutomation(ManagedProject project)
     {
-        if(projectAutomation.TryGetValue(project.FullName,out var existing))return existing;
-        var linked=Workspace(project);var source=linked!=null&&Directory.Exists(linked.Folder)?linked.Folder:Path.Combine(@"D:\Agant\Github_Source",Rules.SafeSegment(project.Name));var release=Path.Combine(@"D:\Agant\Github_Releases",Rules.SafeSegment(project.Name));
-        return new(project.FullName,source,release,AutomationRules.VersionFile(source,release,project.Name),Workspace(project)?.Branch??project.DefaultBranch);
+        var linked=Workspace(project);
+        var config=projectAutomation.GetValueOrDefault(project.FullName)
+            ??new ProjectAutomation(project.FullName,"","",Branch:linked?.Branch??project.DefaultBranch);
+        if(linked!=null&&Directory.Exists(linked.Folder))return ProjectAutomationPaths.WithSource(config,linked.Folder,project.Name);
+        return Directory.Exists(config.SourceFolder)?ProjectAutomationPaths.WithSource(config,config.SourceFolder,project.Name):config;
     }
     private void LinkReleaseDirectoryDialog(ManagedProject project,string? previewPath=null)
     {
@@ -44,41 +46,110 @@ public partial class MainWindow
         var folder=f.Text("本地发行目录",config.ReleaseFolder);f.Label("选择存放安装包的文件夹。保存后，“同步并发布最新”和手动选择安装包都使用此目录；不移动或删除原目录中的文件。");
         f.Action("选择目录",()=>{var d=new OpenFolderDialog{Title="选择安装包所在的发行目录"};if(Directory.Exists(folder.Text))d.InitialDirectory=folder.Text;if(d.ShowDialog(f)==true)folder.Text=d.FolderName;return Task.CompletedTask;});
         f.Action("保存关联",()=>{
-            if(string.IsNullOrWhiteSpace(folder.Text))throw new IOException("请选择发行目录。");var path=Path.GetFullPath(folder.Text.Trim());if(!Directory.Exists(path))throw new IOException("发行目录不存在，请重新选择。");
+            if(string.IsNullOrWhiteSpace(folder.Text))throw new IOException("请选择发行目录。");var path=ProjectAutomationPaths.FullPath(folder.Text);if(!Directory.Exists(path))throw new IOException("发行目录不存在，请重新选择。");
             if(ProjectsKey!=key)throw new IOException("登录账号已改变，请重新打开目录关联。");if(automaticPublishing.ContainsKey(project.FullName))throw new IOException("本项目正在同步发布，请完成后再切换目录。");
-            var current=SuggestedAutomation(project);var version=current.VersionFile;
-            if(Path.IsPathRooted(version)&&Path.GetFullPath(version).StartsWith(Path.GetFullPath(current.ReleaseFolder).TrimEnd('\\','/')+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))version="";
-            if(version.Length==0)version=AutomationRules.VersionFile(current.SourceFolder,path,project.Name);
-            projectAutomation[project.FullName]=current with{ReleaseFolder=path,VersionFile=version};SaveProjects();RenderProjectDetails(project);model.Status="已关联发行目录："+path;f.Close();return Task.CompletedTask;
+            var current=SuggestedAutomation(project);
+            projectAutomation[project.FullName]=ProjectAutomationPaths.WithRelease(current,path,project.Name);releaseDirectoryStates.Remove(project.FullName);
+            SaveProjects();RenderProjectDetails(project);model.Status="已关联发行目录："+path;f.Close();return Task.CompletedTask;
         },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;});if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
     private async Task<bool> InferAutomation(ManagedProject project)
     {
-        if(projectAutomation.ContainsKey(project.FullName))return true;var key=ProjectsKey;var config=SuggestedAutomation(project);
-        if(!Directory.Exists(config.SourceFolder)||!Directory.Exists(config.ReleaseFolder)||config.VersionFile.Length==0)return false;
-        try{var diagnosis=await new GitWorkspace("").Diagnose(config.SourceFolder,CancellationToken.None);if(ProjectsKey!=key||!diagnosis.IsRoot||!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))return false;projectAutomation[project.FullName]=config;SaveProjects();return true;}catch(IOException){return false;}
+        var key=ProjectsKey;var config=SuggestedAutomation(project);
+        if(!Directory.Exists(config.SourceFolder)||!Directory.Exists(config.ReleaseFolder))return false;
+        if(projectAutomation.TryGetValue(project.FullName,out var saved)&&config==saved)return true;
+        if(config.VersionFile.Length==0&&AutomationRules.VersionFile(config.SourceFolder,config.ReleaseFolder,project.Name).Length==0)return false;
+        try{var diagnosis=await new GitWorkspace("").Diagnose(config.SourceFolder,scanLifetime.Token);if(ProjectsKey!=key||!diagnosis.IsRoot||!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))return false;projectAutomation[project.FullName]=config;SaveProjects();return true;}catch(IOException){return false;}
     }
     private void AutomationConfigDialog(ManagedProject project,string? previewPath=null)
     {
-        var config=SuggestedAutomation(project);var f=new Form(this,"自动发布配置",780,740);f.Label("项目："+project.FullName+"\n保存配置后，点击同步发布即可自动执行，不再要求核对文件或确认发布。");
+        var config=SuggestedAutomation(project);var draft=config;var key=ProjectsKey;
+        var f=new Form(this,"自动发布配置",780,740);f.Label(project.FullName);
         if(config.ManualNotes!=null)f.Label(string.IsNullOrWhiteSpace(config.ManualNotes)?"当前使用默认简要说明，无需选择日志文件。可在“更新发布版本”中修改说明来源。":"当前使用已保存的手动更新说明。可在“更新发布版本”中修改或切换为文件；在此更改日志文件路径也会切换为文件模式。");
         if(config.SelectedAssets!=null)f.Label("当前按“更新发布版本”中保存的 "+config.SelectedAssets.Count+" 个文件选择上传，优先于附件匹配规则；修改其他配置会保留该选择。");
-        var source=f.Text("源码目录",config.SourceFolder);var release=f.Text("发行目录",config.ReleaseFolder);var version=f.Text("版本号来源文件",config.VersionFile);f.Label("支持 Directory.Build.props / csproj、package.json、版本文本和 EXE。可填写相对源码目录的路径；留空自动识别。发行目录取当前版本文件，若有版本子目录则选择版本号最大的目录。");
+        var source=f.Text("源码目录",config.SourceFolder);
+        var release=f.Text("发行目录",config.ReleaseFolder);
+        f.Label("发行目录可随源码目录自动调整，也可手动选择。清空发行目录可恢复自动识别。");
+        var version=f.Text("版本号来源文件",config.VersionFile);
+        f.Label("留空时自动读取版本文件。也可选择 props、csproj、package.json、版本文本、EXE 或 DLL，支持相对源码目录的路径。");
+        foreach(var field in new[]{source,release,version})field.SetBinding(ToolTipProperty,new System.Windows.Data.Binding(nameof(TextBox.Text)){Source=field});
         var participate=f.Check("参与“全部同步并发布最新”",config.IncludeInBatch);var advanced=f.Advanced("发布规则与更新日志");TextBox branch=null!,prefix=null!,patterns=null!,notes=null!;CheckBox replace=null!;ComboBox channel=null!;
-        f.Into(advanced,()=>{branch=f.Text("提交分支（留空使用当前分支）",config.Branch);prefix=f.Text("版本标签前缀（可留空，例如 v）",config.TagPrefix);patterns=f.Text("附件匹配规则（用分号分隔）",config.AssetPatterns);notes=f.Text("更新日志文件（可选，相对源码目录或完整路径）",ReleaseNotes.FilePath(config.SourceFolder,config.NotesFile));replace=f.Check("同版本自动更新附件与日志，保留版本标签",config.ReplaceSameVersion);channel=f.Select("版本类型",["根据版本号自动判断","正式版","测试版"],config.Prerelease==null?0:config.Prerelease==false?1:2);});
-        f.Action("选择源码目录",()=>{var d=new OpenFolderDialog{Title="选择已关联 GitHub 的源码根目录"};if(d.ShowDialog(f)==true){source.Text=d.FolderName;version.Text=AutomationRules.VersionFile(source.Text,release.Text,project.Name);}return Task.CompletedTask;});
-        f.Action("选择发行目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true){release.Text=d.FolderName;if(version.Text.Length==0)version.Text=AutomationRules.VersionFile(source.Text,release.Text,project.Name);}return Task.CompletedTask;});
-        f.Action("选择版本文件",()=>{var d=new OpenFileDialog{Filter="版本来源|*.props;*.csproj;*.json;*.txt;*.exe;*.dll|所有文件|*.*"};if(d.ShowDialog(f)==true)version.Text=d.FileName;return Task.CompletedTask;});
-        async Task SaveConfig(bool publish){
-            var updated=new ProjectAutomation(project.FullName,Path.GetFullPath(source.Text.Trim()),Path.GetFullPath(release.Text.Trim()),version.Text.Trim(),branch.Text.Trim(),prefix.Text.Trim(),patterns.Text.Trim(),notes.Text.Trim(),participate.IsChecked==true,replace.IsChecked==true,channel.SelectedIndex==0?null:channel.SelectedIndex==2){SelectedAssets=config.SelectedAssets,ManualNotes=notes.Text.Trim()==ReleaseNotes.FilePath(config.SourceFolder,config.NotesFile)?config.ManualNotes:null};
-            var diagnosis=await new GitWorkspace("").Diagnose(updated.SourceFolder,CancellationToken.None);if(!diagnosis.IsRoot||!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))throw new IOException("源码目录需要先关联此项目的 Git 仓库，请在源码工作区使用“切换 / 关联目录”。");
-            if(!Directory.Exists(updated.ReleaseFolder))throw new IOException("发行目录不存在，请选择构建后的目录。");projectAutomation[project.FullName]=updated;SaveProjects();RenderProjectDetails(project);f.Close();if(publish)await AutoPublishProject(project);
+        f.Into(advanced,()=>{branch=f.Text("提交分支（留空使用当前分支）",config.Branch);prefix=f.Text("版本标签前缀（可留空，例如 v）",config.TagPrefix);patterns=f.Text("附件匹配规则（用分号分隔）",config.AssetPatterns);notes=f.Text("更新日志文件（可选，留空自动读取）",config.NotesFile);replace=f.Check("同版本自动更新附件与日志，保留版本标签",config.ReplaceSameVersion);channel=f.Select("版本类型",["根据版本号自动判断","正式版","测试版"],config.Prerelease==null?0:config.Prerelease==false?1:2);});
+
+        void AdaptPaths(string sourcePath,bool pinRelease=false)
+        {
+            var field=notes.Text.Trim();
+            var edited=draft with
+            {
+                VersionFile=version.Text.Trim(),
+                NotesFile=field,
+                ManualNotes=field==draft.NotesFile?draft.ManualNotes:null
+            };
+            var choice=release.Text.Trim();
+            draft=ProjectAutomationPaths.WithSource(edited,sourcePath,project.Name,
+                pinRelease||!ProjectAutomationPaths.SamePath(choice,draft.ReleaseFolder)?choice:null);
+            release.Text=draft.ReleaseFolder;
+            version.Text=draft.VersionFile;
+            notes.Text=draft.NotesFile;
         }
-        f.Action("保存配置",()=>SaveConfig(false));f.Action("保存并同步发布",()=>SaveConfig(true),true);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
+        source.LostKeyboardFocus+=(_,_)=>{
+            if(string.IsNullOrWhiteSpace(source.Text))return;
+            try{if(!File.Exists(ProjectAutomationPaths.FullPath(source.Text)))AdaptPaths(source.Text);}
+            catch(Exception ex)when(ex is IOException or ArgumentException or NotSupportedException){/* 保存时显示路径错误。 */}
+        };
+        void ChooseFolder(TextBox field,string title,Action? changed=null)
+        {
+            var d=new OpenFolderDialog{Title=title};
+            if(Directory.Exists(field.Text))d.InitialDirectory=field.Text;
+            if(d.ShowDialog(f)==true){field.Text=d.FolderName;changed?.Invoke();}
+        }
+        f.FieldAction(source,f.Action("选择源码目录",()=>{ChooseFolder(source,"选择源码根目录",()=>AdaptPaths(source.Text));return Task.CompletedTask;}));
+        f.FieldAction(release,f.Action("选择发行目录",()=>{ChooseFolder(release,"选择构建后的发行目录",()=>{if(!string.IsNullOrWhiteSpace(source.Text))AdaptPaths(source.Text,true);});return Task.CompletedTask;}));
+        f.FieldAction(version,f.Action("选择版本文件",()=>{var d=new OpenFileDialog{Filter="版本来源|*.props;*.csproj;*.json;*.txt;*.exe;*.dll|所有文件|*.*"};if(Directory.Exists(draft.SourceFolder))d.InitialDirectory=draft.SourceFolder;if(d.ShowDialog(f)==true)version.Text=d.FileName;return Task.CompletedTask;}));
+
+        async Task SaveConfig(bool publish){
+            if(ProjectsKey!=key||automaticPublishing.ContainsKey(project.FullName))throw new IOException("项目状态已改变，请重新打开自动发布配置。");
+            if(string.IsNullOrWhiteSpace(source.Text))throw new IOException("请选择源码目录。");
+            var state=await ResolveWorkspaceRoot(f,project,source.Text,project.DefaultBranch.Length>0?project.DefaultBranch:"main");
+            if(state==null)return;
+            if(ProjectsKey!=key||automaticPublishing.ContainsKey(project.FullName))throw new IOException("项目状态已改变，请重新打开自动发布配置。");
+            AdaptPaths(state.Folder);source.Text=state.Folder;
+            if(publish&&!Directory.Exists(draft.ReleaseFolder))throw new IOException("请选择本机存放已构建安装包的发行目录。");
+            projectAutomation[project.FullName]=draft with
+            {
+                Branch=branch.Text.Trim(),TagPrefix=prefix.Text.Trim(),AssetPatterns=patterns.Text.Trim(),
+                IncludeInBatch=participate.IsChecked==true,ReplaceSameVersion=replace.IsChecked==true,
+                Prerelease=channel.SelectedIndex==0?null:channel.SelectedIndex==2
+            };
+            releaseDirectoryStates.Remove(project.FullName);
+            RememberWorkspace(project,state);
+            f.Close();
+            if(publish)await AutoPublishProject(project);
+            else model.Status=Directory.Exists(draft.ReleaseFolder)?"自动发布配置已保存。":"配置已保存，发布前请选择或创建发行目录。";
+        }
+        f.Action("保存配置",()=>SaveConfig(false));f.Action("保存并同步发布",()=>SaveConfig(true),true);
+        if(previewPath!=null)
+        {
+            if(Environment.GetCommandLineArgs().Contains("--automation-relocation"))
+            {
+                var fixture=Path.Combine(store.Root,"changed-pc");
+                var selected=Directory.CreateDirectory(Path.Combine(fixture,"Github_Source",project.Name)).FullName;
+                var expected=Directory.CreateDirectory(Path.Combine(fixture,"Github_Releases",project.Name)).FullName;
+                source.Text=selected;
+                AdaptPaths(source.Text);
+                if(release.Text!=expected||draft.SourceFolder!=selected||draft.FollowSourceRelease!=true)
+                    throw new IOException("Selecting a new source directory did not relocate the automatic release path.");
+            }
+            f.RenderPreview(previewPath);
+        }
+        f.ShowDialog();
     }
     private async Task<bool> AutoPublishProject(ManagedProject project,bool configuredOnly=false)
     {
-        var key=ProjectsKey;if(!projectAutomation.ContainsKey(project.FullName)&&!await InferAutomation(project)){if(!configuredOnly&&ProjectsKey==key)AutomationConfigDialog(project);return false;}if(ProjectsKey!=key)return false;var config=projectAutomation[project.FullName];
+        var key=ProjectsKey;
+        if(!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
+        if(!configuredOnly&&!await EnsureSourceGit(this))return false;
+        if(!await InferAutomation(project)){if(!configuredOnly&&ProjectsKey==key)AutomationConfigDialog(project);return false;}if(ProjectsKey!=key)return false;var config=projectAutomation[project.FullName];
         if(!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
         var transfer=new TransferState();transfer.Stage("等待同步发布");automaticPublishing[project.FullName]=transfer;if(selectedProject==project.FullName)RenderProjectDetails(project);var completed=false;
         try{
@@ -102,6 +173,7 @@ public partial class MainWindow
     {
         if(batchPublishing)return;if(api.Token.Length==0){Login_Click(this,new());return;}batchPublishing=true;AllAutoPublishButton.IsEnabled=false;AllAutoPublishButton.Content="批量同步发布中…";
         try{
+            if(!await EnsureSourceGit(this))return;
             var candidates=myProjects.Where(ProjectWritable).ToArray();await RepositoryChecks.Run(candidates.Select(p=>p.FullName).ToArray(),async(name,_)=>{await InferAutomation(candidates.Single(p=>p.FullName==name));},scanLifetime.Token,4);
             var projects=candidates.Where(p=>projectAutomation.TryGetValue(p.FullName,out var config)&&config.IncludeInBatch).ToArray();
             if(projects.Length==0){model.Status="尚未配置参与全部发布的项目，请在项目中设置自动发布配置。";return;}

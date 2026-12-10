@@ -12,6 +12,7 @@ static class AutomationChecks
     private const string Sha="0123456789012345678901234567890123456789";
     public static async Task Run(Action<bool,string> check,string parent)
     {
+        CheckPathFollowing(check,parent);
         var root=Path.Combine(parent,"automation");var source=Path.Combine(root,"source");var release=Path.Combine(root,"release");Directory.CreateDirectory(source);Directory.CreateDirectory(release);await File.WriteAllTextAsync(Path.Combine(source,"version.txt"),"1.0.0.0");await File.WriteAllTextAsync(Path.Combine(release,"app.zip"),"latest package");var config=new ProjectAutomation("owner/repo",source,release,"version.txt",AssetPatterns:"*.zip");
         var props=Path.Combine(source,"Directory.Build.props");await File.WriteAllTextAsync(props,"<Project><PropertyGroup><Version>1.0.0.0</Version></PropertyGroup><PropertyGroup Condition=\"'$(TargetFramework)'=='other'\"><Version>9.0.0</Version></PropertyGroup></Project>");check(AutomationRules.ReadVersion(props)=="1.0.0.0","automatic version reading preserves four components and ignores conditional overrides");
         check(ReleaseRules.ValidTag("1.0.0.0")&&ReleaseRules.AssetName("Gitstar.exe")=="Gitstar.exe"&&ReleaseRules.AssetName("Gitstar-setup.exe")=="Gitstar-setup.exe","four-part release version does not require renaming installers or adding a v prefix");
@@ -116,6 +117,47 @@ static class AutomationChecks
         var repeated=await git.AutoCommit(gitFolder,"owner/repo","main",CancellationToken.None);check(repeated.Commit==committed.Commit,"unchanged source does not create an empty automatic commit");
         File.Delete(Path.Combine(gitFolder,"tracked.txt"));await git.Run(gitFolder,CancellationToken.None,"mv","new.txt","renamed.txt");var renamed=await git.AutoCommit(gitFolder,"owner/repo","main",CancellationToken.None);var latestTree=await git.Run(gitFolder,CancellationToken.None,"ls-tree","-r","--name-only","HEAD");check(!latestTree.Contains("tracked.txt")&&!latestTree.Contains("new.txt")&&latestTree.Contains("renamed.txt"),"automatic source commit also includes file removals and staged renames");committed=renamed;
         await File.WriteAllTextAsync(Path.Combine(gitFolder,"renamed.txt"),"changed");var wrong=false;try{await git.AutoCommit(gitFolder,"owner/other","main",CancellationToken.None);}catch(IOException){wrong=true;}check(wrong&&(await git.Run(gitFolder,CancellationToken.None,"rev-parse","HEAD"))==committed.Commit,"wrong origin is rejected before staging or committing source");
+    }
+
+    private static void CheckPathFollowing(Action<bool,string> check,string root)
+    {
+        const string repo="owner/widget";
+        const string name="widget";
+        var oldSource=Directory.CreateDirectory(Path.Combine(root,"old-pc","Github_Source",name)).FullName;
+        var oldRelease=Directory.CreateDirectory(Path.Combine(root,"old-pc","Github_Releases",name)).FullName;
+        var source=Directory.CreateDirectory(Path.Combine(root,"new-pc","Github_Source","team",name)).FullName;
+        var release=Directory.CreateDirectory(Path.Combine(root,"new-pc","Github_Releases","team",name)).FullName;
+        var version=Path.Combine(source,"version.txt");File.WriteAllText(version,"2.3.4");
+        var newNotes=Path.Combine(source,"Notes.md");File.WriteAllText(newNotes,"new machine notes");
+        var oldBinary=Path.Combine(oldRelease,"widget.exe");File.WriteAllText(oldBinary,"old file available");
+        File.WriteAllText(Path.Combine(oldSource,"Notes.md"),"old machine notes");
+        File.WriteAllText(Path.Combine(release,"widget.zip"),"current installer");
+        Directory.CreateDirectory(Path.Combine(source,"dist"));
+        var old=new ProjectAutomation(repo,oldSource,oldRelease,oldBinary,NotesFile:Path.Combine(oldSource,"Notes.md")){SelectedAssets=["widget.zip"]};
+        var moved=ProjectAutomationPaths.WithSource(old,version,name);
+        check(moved.SourceFolder==source&&moved.ReleaseFolder==release&&moved.FollowSourceRelease==true,
+            "selecting a source file follows its machine and nested source layout even when the legacy release directory still exists");
+        check(moved.VersionFile==""&&AutomationRules.Plan(moved).Version=="2.3.4"&&ReleaseNotes.Read(source,moved.NotesFile,null)=="new machine notes"&&moved.SelectedAssets!.SequenceEqual(["widget.zip"]),
+            "moved paths use the new version and log without losing remembered release assets");
+
+        var pinned=ProjectAutomationPaths.WithRelease(old,oldRelease,name);
+        var movedPinned=ProjectAutomationPaths.WithSource(pinned,source,name);
+        check(movedPinned.FollowSourceRelease==false&&movedPinned.ReleaseFolder==oldRelease&&movedPinned.VersionFile==oldBinary,
+            "explicit usable release directory and its version file are preserved when source changes");
+        var reset=ProjectAutomationPaths.WithRelease(movedPinned,"",name);
+        check(reset.ReleaseFolder==release&&reset.VersionFile==""&&reset.FollowSourceRelease==true,"clearing release selection restores automatic matching");
+        var explicitIncoming=Directory.CreateDirectory(Path.Combine(root,"custom-build-output")).FullName;
+        var overrideResult=ProjectAutomationPaths.WithSource(old,source,name,explicitIncoming);
+        check(overrideResult.ReleaseFolder==explicitIncoming&&overrideResult.FollowSourceRelease==false&&overrideResult.NotesFile=="Notes.md",
+            "a custom release selected while changing the source wins over the inferred path");
+        var disconnected=old with {ReleaseFolder=Path.Combine(root,"disconnected","build"),FollowSourceRelease=false};
+        check(ProjectAutomationPaths.WithSource(disconnected,source,name).ReleaseFolder==release,"moving to a new source recovers a disconnected manual output directory");
+
+        var independent=Directory.CreateDirectory(Path.Combine(root,"independent-widget")).FullName;
+        check(ProjectAutomationPaths.SuggestReleaseDirectory(independent,name)==""&&ProjectAutomationPaths.SuggestReleaseDirectory("",name)=="",
+            "independent and unselected source directories do not inherit the machine that created the configuration");
+        var dist=Directory.CreateDirectory(Path.Combine(independent,"dist")).FullName;
+        check(ProjectAutomationPaths.SuggestReleaseDirectory(independent,name)==dist,"an existing project-local dist directory is recognized independently of drive");
     }
     private sealed class AutomationServer:IDisposable
     {

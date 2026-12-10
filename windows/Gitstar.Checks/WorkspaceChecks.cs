@@ -6,7 +6,34 @@ static class WorkspaceChecks
 {
     public static async Task Run(Action<bool,string> check,string root)
     {
+        var ct=CancellationToken.None;
+        var missingGit=new GitWorkspace("",()=>null);
+        var newSource=Path.Combine(root,"new-pc","selected-root");
+        var noGit=false;try{await missingGit.CheckVersion(ct);}catch(GitUnavailableException){noGit=true;}
+        check(noGit&&GitInstallation.DownloadPage=="https://git-scm.com/install/windows","missing Git maps to the official current Windows Git download");
+        noGit=false;try{await missingGit.Initialize(newSource,"owner/new-project","main",ct);}catch(GitUnavailableException){noGit=true;}
+        check(noGit&&!Directory.Exists(newSource),"missing Git leaves planned source folder untouched and can be retried");
+
         var git=new GitWorkspace("");var repository=Path.Combine(root,"repair-origin");Directory.CreateDirectory(repository);await git.Initialize(repository,"upstream/original","main",CancellationToken.None);
+        check(Path.IsPathFullyQualified(git.CreateStartInfo(repository,"--version").FileName)&&
+            (await git.CheckVersion(ct)).StartsWith("git version ",StringComparison.OrdinalIgnoreCase),"Git commands start the detected absolute executable and report a usable version");
+        var portable=Path.Combine(root,"Portable Git");var cmd=Directory.CreateDirectory(Path.Combine(portable,"cmd")).FullName;var portableGit=Path.Combine(cmd,"git.exe");
+        File.WriteAllText(portableGit,"invalid fixture executable");
+        check(GitInstallation.FindOnPath("relative"+Path.PathSeparator+"\""+cmd+"\"")==portableGit&&
+            GitInstallation.FindInInstallations([portable])==portableGit,"Git discovery accepts quoted paths and install roots outside PATH");
+        var invalidGit=false;try{await new GitWorkspace("",()=>portableGit).CheckVersion(ct);}catch(GitUnavailableException){invalidGit=true;}
+        check(invalidGit,"a file named git.exe that cannot start is reported as an unusable installation");
+
+        var planned=await git.Diagnose(newSource,ct,allowMissing:true);
+        check(!planned.HasRepository&&!Directory.Exists(planned.Folder),"diagnosis accepts a new absolute source folder with a missing parent without creating it");
+        await git.Initialize(newSource,"owner/new-project","main",ct);
+        var created=await git.Inspect(newSource,ct);
+        check(created.Folder==newSource&&created.Branch=="main"&&created.Remote=="https://github.com/owner/new-project.git","creating the missing source tree initializes the chosen target with its branch and origin");
+        var pendingChild=Path.Combine(repository,"missing","inner-root");
+        check((await git.Diagnose(pendingChild,ct,allowMissing:true)).Root==repository,"uncreated folder inside a Git repository is diagnosed against the existing Git root");
+        var nestedRejected=false;try{await git.Initialize(pendingChild,"owner/new-project","main",ct);}catch(IOException){nestedRejected=true;}
+        check(nestedRejected&&!Directory.Exists(pendingChild),"new folder nested inside an existing repository is left untouched");
+
         var source=Path.Combine(repository,"nested-source");Directory.CreateDirectory(source);await File.WriteAllTextAsync(Path.Combine(source,"中文源码.cs"),"// source kept intact");Directory.CreateDirectory(Path.Combine(source,"bin"));await File.WriteAllTextAsync(Path.Combine(source,"bin","generated.dll"),"fixture");
         var nested=await git.Diagnose(source,CancellationToken.None);var own=await git.Diagnose(repository,CancellationToken.None);
         check(nested.HasRepository&&!nested.IsRoot&&nested.Root.Equals(repository,StringComparison.OrdinalIgnoreCase)&&nested.Remote=="https://github.com/upstream/original.git","directory diagnosis identifies parent repository root and origin");

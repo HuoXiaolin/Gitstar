@@ -7,17 +7,21 @@ public partial class MainWindow
 {
     private async Task<GitProjectState?> ResolveWorkspaceRoot(Window owner,ManagedProject project,string folder,string branch,bool initialize=false,string? previewPath=null)
     {
-        var git=new GitWorkspace("");var diagnosis=previewPath==null?await git.Diagnose(folder,CancellationToken.None):new WorkspaceDiagnosis(folder,@"D:\Agant\github-update","https://github.com/example/Gitstar.git");
-        if(previewPath==null && diagnosis.IsRoot && ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))return await git.Inspect(diagnosis.Root,CancellationToken.None);
+        var git=new GitWorkspace("");
+        var source=previewPath==null?ProjectAutomationPaths.SourceDirectory(folder):folder;
+        if(previewPath==null&&!await EnsureSourceGit(owner))return null;
+        var diagnosis=previewPath==null?await git.Diagnose(source,CancellationToken.None,allowMissing:true):new WorkspaceDiagnosis(folder,@"D:\Agant\github-update","https://github.com/example/Gitstar.git");
+        var selectedFile=previewPath==null&&File.Exists(ProjectAutomationPaths.FullPath(folder));
+        if(previewPath==null && (diagnosis.IsRoot||selectedFile) && ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))return await git.Inspect(diagnosis.Root,CancellationToken.None);
         if(previewPath==null && !diagnosis.HasRepository && initialize){
             GitProjectState? initialized=null;await Execute("本地项目",project.FullName,async ct=>{await git.Initialize(diagnosis.Folder,project.FullName,branch,ct);initialized=await git.Inspect(diagnosis.Folder,ct);},resources:["git:"+diagnosis.Folder]);return initialized;
         }
         var f=new Form(owner,"检查并关联源码目录",830,720);f.Label("目标项目："+project.FullName+"\n当前关联："+(Workspace(project)?.Folder??"尚未关联"));
         var candidate=f.Text("选中的源码目录",diagnosis.Folder);var root=f.Text("实际 Git 仓库根目录",diagnosis.Root);root.IsReadOnly=true;var remote=f.Text("当前 origin",diagnosis.Remote);remote.IsReadOnly=true;var hint=f.Text("目录状态与下一步","",true);hint.IsReadOnly=true;hint.MinHeight=120;
         GitProjectState? result=null;
-        void Describe(){root.Text=diagnosis.Root.Length>0?diagnosis.Root:"尚未初始化 Git";remote.Text=diagnosis.Remote;hint.Text=!diagnosis.HasRepository?"此目录尚未初始化 Git。点击“使用推荐方案”即可初始化并关联目标项目。":!diagnosis.IsRoot?$"此目录尚未独立初始化 Git，当前属于外层仓库：\n{diagnosis.Root}\n在 GitHub 新建或重建仓库不会改变本地目录的 Git 归属。\n只上传此目录的源码：点击“使用推荐方案”，复制到外层仓库之外并初始化；上传整个外层仓库：在高级操作中使用检测到的根目录。":!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName)?"此目录已经是独立的 Git 根目录，但 origin 未配置或指向其他项目。点击“使用推荐方案”可查看并确认修正地址；也可选择其他源码目录。":"此目录已经是 Git 根目录，且 origin 与目标项目一致，可以直接关联，无需复制或切换目录。";}
+        void Describe(){root.Text=diagnosis.Root.Length>0?diagnosis.Root:"尚未初始化 Git";remote.Text=diagnosis.Remote;hint.Text=!diagnosis.HasRepository?(Directory.Exists(diagnosis.Folder)?"此目录尚未初始化 Git。点击“使用推荐方案”即可初始化并关联目标项目。":"此目录尚未创建。点击“使用推荐方案”即可创建、初始化并关联目标项目。"):!diagnosis.IsRoot?$"此目录当前属于外层仓库：\n{diagnosis.Root}\n只发布此目录的源码，可复制到独立目录。使用整个仓库时，请选择检测到的根目录。":!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName)?"此目录已有 Git 仓库，origin 待核对。点击“使用推荐方案”可查看并确认修正地址，也可另选目录。":"此目录的 Git 根目录与目标项目一致，可以直接关联。";}
         Describe();
-        async Task Detect(){diagnosis=await git.Diagnose(candidate.Text,CancellationToken.None);candidate.Text=diagnosis.Folder;Describe();}
+        async Task Detect(){diagnosis=await git.Diagnose(ProjectAutomationPaths.SourceDirectory(candidate.Text),CancellationToken.None,allowMissing:true);candidate.Text=diagnosis.Folder;Describe();}
         f.Action("选择新根目录",async()=>{var d=new OpenFolderDialog{Title="选择新的源码根目录"};if(d.ShowDialog(f)==true){candidate.Text=d.FolderName;await Detect();}});
         f.Action("重新检测",Detect);
         f.Action("使用检测到的根目录",async()=>{await Detect();if(!diagnosis.HasRepository)throw new IOException("此目录没有 Git 仓库，请初始化或选择已有仓库。");if(!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))throw new IOException("实际根目录属于其他仓库，请复制到独立目录，或选择根目录后确认修正 origin。");result=await git.Inspect(diagnosis.Root,CancellationToken.None);f.Close();});

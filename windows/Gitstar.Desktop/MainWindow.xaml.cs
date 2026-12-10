@@ -68,6 +68,7 @@ public partial class MainWindow : Window
         InitializeComponent();DataContext=model;
         SizeChanged+=(_,_)=>ArrangeMainLayout();
         store=new(smoke?Path.Combine(Path.GetTempPath(),"Gitstar-render-"+Guid.NewGuid().ToString("N")):null);
+        GitInstallation.PreferredPath=store.Get(GitExecutableKey,"");
         settings=store.Get("settings",new Settings());settings.SelfRepository=AppInfo.Repository;SortFilter.SelectedIndex=settings.RecentSort==UpdateSort.RepositoryUpdated?1:0;ProjectSort.SelectedIndex=settings.ProjectsSort==UpdateSort.RepositoryUpdated?1:0;api=new(settings);AvatarCache.Configure(settings,smoke);LoadToken();
         operations=store.Get(OperationsKey,new List<Operation>());
         foreach(var o in operations.Where(x=>x.State is "执行中" or "等待执行"))o.State=o.State=="等待执行"?"已暂停等待":o.Kind=="下载"?"下载已暂停，请重新选择安装包重试":"结果待核实";
@@ -624,6 +625,7 @@ public partial class MainWindow : Window
         if(Environment.GetCommandLineArgs().Contains("--repository-search")){RepositorySearchDialog(this,"editor",value=>{},previewPath:path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--manual-software")){BindingDialog(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--source-sync")){SourceSyncSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
+        if(Environment.GetCommandLineArgs().Contains("--workspace-git-setup")){GitSetupDialog(this,GitInstallation.MissingMessage,path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--follow-removal")){await FollowRemovalSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--follow-management")){await FollowManagementSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--reminders")){ReminderSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}

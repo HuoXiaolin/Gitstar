@@ -8,17 +8,29 @@ public sealed partial class GitWorkspace
         var name=await Read("user.name");var email=await Read("user.email");if(name.Length>0&&email.Length>0)return;
         var identity=await fallback(ct);if(name.Length==0)await Run(folder,ct,"config","--local","user.name",identity.Name);if(email.Length==0)await Run(folder,ct,"config","--local","user.email",identity.Email);
     }
-    public async Task<WorkspaceDiagnosis> Diagnose(string folder,CancellationToken ct)
+    public async Task<WorkspaceDiagnosis> Diagnose(string folder,CancellationToken ct,bool allowMissing=false)
     {
-        var path=Path.GetFullPath(folder);if(!Directory.Exists(path))throw new IOException("源码目录不存在，请选择新的目录。");
+        ct.ThrowIfCancellationRequested();
+        var path=Path.GetFullPath(folder);
+        if(!Directory.Exists(path)&&!allowMissing)throw new IOException("源码目录不存在，请选择新的目录。");
+        var workingDirectory=ExistingAncestor(path);
         var marker=false;
-        for(var directory=new DirectoryInfo(path);directory!=null;directory=directory.Parent){
+        for(var directory=new DirectoryInfo(workingDirectory);directory!=null;directory=directory.Parent){
             var metadata=Path.Combine(directory.FullName,".git");if(File.Exists(metadata)||Directory.Exists(metadata)){marker=true;break;}
         }
         if(!marker){if(File.Exists(Path.Combine(path,"HEAD"))&&Directory.Exists(Path.Combine(path,"objects")))throw new IOException("此目录是裸仓库，请选择包含源码的工作目录。");return new(path,"","");}
-        var root=Path.GetFullPath(await Run(path,ct,"rev-parse","--show-toplevel"));var remotes=await Run(root,ct,"remote");
+        var root=Path.GetFullPath(await Run(workingDirectory,ct,"rev-parse","--show-toplevel"));var remotes=await Run(root,ct,"remote");
         var remote=remotes.Split('\n').Select(s=>s.Trim()).Contains("origin")?await Run(root,ct,"remote","get-url","origin"):"";
         return new(path,root,remote);
+    }
+    private static string ExistingAncestor(string path)
+    {
+        for(var directory=new DirectoryInfo(path);directory!=null;directory=directory.Parent)
+        {
+            if(Directory.Exists(directory.FullName))return directory.FullName;
+            if(File.Exists(directory.FullName))throw new IOException("此路径被同名文件占用，请选择其他目录。"+Environment.NewLine+directory.FullName);
+        }
+        throw new DirectoryNotFoundException("找不到可用的上级目录，请检查磁盘或重新选择路径。"+Environment.NewLine+path);
     }
     public async Task<string> RepairOrigin(string folder,string repo,string expectedRemote,bool fork,CancellationToken ct)
     {
@@ -70,16 +82,25 @@ public sealed partial class GitWorkspace
     }
     public async Task Initialize(string folder,string repo,string branch,CancellationToken ct)
     {
-        GitHubClient.Validate(repo);var path=Path.GetFullPath(folder);if(!Directory.Exists(path))throw new IOException("请选择已存在的源码目录。");
-        var parentTop="";try{parentTop=await Run(path,ct,"rev-parse","--show-toplevel");}catch(IOException){}
-        if(parentTop.Length>0 || File.Exists(Path.Combine(path,".git")) || Directory.Exists(Path.Combine(path,".git")))throw new IOException("此目录已属于 Git 仓库，请关联现有仓库根目录。");
-        await Run(path,ct,"check-ref-format","--branch",branch);await Run(path,ct,"init","-b",branch);await Run(path,ct,"remote","add","origin","https://github.com/"+repo+".git");
+        GitHubClient.Validate(repo);
+        var path=Path.GetFullPath(folder);
+        await Run(ExistingAncestor(path),ct,"check-ref-format","--branch",branch);
+        var diagnosis=await Diagnose(path,ct,allowMissing:true);
+        if(diagnosis.HasRepository)throw new IOException("此目录已属于 Git 仓库，请关联现有仓库根目录。");
+        ct.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(path);
+        await Run(path,ct,"init","-b",branch);await Run(path,ct,"remote","add","origin","https://github.com/"+repo+".git");
     }
     public async Task Clone(string repo,string destination,CancellationToken ct)
     {
-        GitHubClient.Validate(repo);var path=Path.GetFullPath(destination);var parent=Path.GetDirectoryName(path)!;
-        if(!Directory.Exists(parent))throw new IOException("目标目录的上级文件夹不存在。");
+        GitHubClient.Validate(repo);var path=Path.GetFullPath(destination);var parent=Path.GetDirectoryName(path)??throw new IOException("请选择磁盘根目录下的克隆目录。");
         if(File.Exists(path) || (Directory.Exists(path)&&Directory.EnumerateFileSystemEntries(path).Any()))throw new IOException("请选择不存在或空的目标目录。");
+        if(!Directory.Exists(parent))
+        {
+            await Run(ExistingAncestor(parent),ct,"--version");
+            ct.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(parent);
+        }
         await Run(parent,ct,"-c","credential.helper=","clone","--","https://github.com/"+repo+".git",path);
     }
 }

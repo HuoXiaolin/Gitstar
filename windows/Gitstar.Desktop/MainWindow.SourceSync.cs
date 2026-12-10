@@ -13,6 +13,7 @@ public partial class MainWindow
     }
     private async Task CheckProjectSync(ManagedProject project)
     {
+        if(!await EnsureSourceGit(this))return;
         var workspace=Workspace(project)??throw new IOException("请先关联源码目录。");var git=new GitWorkspace(api.Token);SourceSyncState? sync=null;
         await Execute("检测","核对源码同步 · "+project.FullName,async ct=>{sync=await git.CheckSync(workspace.Folder,project.FullName,workspace.Branch,ct);var state=await git.Inspect(workspace.Folder,ct);RememberWorkspace(project,state with{RemoteCommit=sync.Remote,RemoteCheckedAt=DateTimeOffset.UtcNow,SyncIssue=sync.Summary});model.Status=sync.Summary;});
         if(sync!=null)SourceSyncDialog(project,workspace.Folder,git,sync);

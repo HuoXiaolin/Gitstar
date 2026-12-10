@@ -106,10 +106,35 @@ public static partial class WindowsServices
 public sealed partial class GitWorkspace
 {
     private readonly string token;
-    public GitWorkspace(string token)=>this.token=token;
+    private readonly Func<string?> locateGit;
+    private string? gitExecutable;
+    public GitWorkspace(string token):this(token,GitInstallation.Locate){}
+    internal GitWorkspace(string token,Func<string?> locateGit){this.token=token;this.locateGit=locateGit;}
+
+    internal async Task<string> CheckVersion(CancellationToken ct)
+    {
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var version=await Run(Path.GetTempPath(),timeout.Token,"--version");
+            if(version.StartsWith("git version ",StringComparison.OrdinalIgnoreCase))return version;
+            throw new GitUnavailableException("选中的 git.exe 未返回有效版本，请重新选择。");
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new GitUnavailableException("Git 版本检测超时。请检查 Git 安装，或选择另一个 git.exe。",ex);
+        }
+        catch (GitCommandException ex)
+        {
+            throw new GitUnavailableException("当前 Git 无法运行。请检查 Git 安装，或选择另一个 git.exe。",ex);
+        }
+    }
     internal ProcessStartInfo CreateStartInfo(string folder,params string[] args)
     {
-        var psi=new ProcessStartInfo("git") {WorkingDirectory=folder,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        gitExecutable??=locateGit();
+        if(gitExecutable==null)throw new GitUnavailableException(GitInstallation.MissingMessage);
+        var psi=new ProcessStartInfo(gitExecutable) {WorkingDirectory=folder,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         foreach(var option in new[]{"-c","core.quotepath=false","-c","i18n.logOutputEncoding=utf-8","-c","credential.helper=","-c","credential.interactive="+(token.Length>0?"true":"false"),"-c","core.askPass="})psi.ArgumentList.Add(option);
         foreach(var arg in args)psi.ArgumentList.Add(arg);
         psi.Environment["GIT_TERMINAL_PROMPT"]="0";
@@ -120,8 +145,20 @@ public sealed partial class GitWorkspace
     }
     public async Task<string> Run(string folder,CancellationToken ct,params string[] args)
     {
+        ct.ThrowIfCancellationRequested();
+        if(!Directory.Exists(folder))throw new DirectoryNotFoundException("源码操作目录不存在，请重新选择。"+Environment.NewLine+folder);
         var psi=CreateStartInfo(folder,args);
-        using var process=Process.Start(psi)??throw new IOException("无法启动 Git，请先安装 Git for Windows。");
+        using var process=Start();
+        Process Start()
+        {
+            try{return Process.Start(psi)??throw new GitUnavailableException("无法启动 Git for Windows，请检查安装。");}
+            catch(System.ComponentModel.Win32Exception ex)
+            {
+                gitExecutable=null;
+                if(!Directory.Exists(folder))throw new DirectoryNotFoundException("源码操作目录已不存在，请重新选择。"+Environment.NewLine+folder,ex);
+                throw new GitUnavailableException("无法启动 Git。请重新检测安装或选择已有的 git.exe。"+Environment.NewLine+psi.FileName,ex);
+            }
+        }
         var stdout=process.StandardOutput.ReadToEndAsync(ct); var stderr=process.StandardError.ReadToEndAsync(ct);
         try {await process.WaitForExitAsync(ct);} catch {try{process.Kill(true);}catch{}throw;}
         var output=await stdout; var error=await stderr;

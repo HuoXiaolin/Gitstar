@@ -50,7 +50,7 @@ public partial class MainWindow
     {
         if(version!=null&&!ReleaseRules.TemporaryTag(version.Tag))return version.Tag;
         if(version!=null&&Rules.CompareVersions(version.Name,version.Name)!=null)return version.Name.Trim();
-        if(project!=null){var config=SuggestedAutomation(project);try{if(config.VersionFile.Length>0)return config.TagPrefix+AutomationRules.ReadVersion(AutomationRules.ResolveFile(config.SourceFolder,config.VersionFile));}catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or System.Text.Json.JsonException or ArgumentException){}}
+        if(project!=null){var config=SuggestedAutomation(project);try{var file=config.VersionFile.Length>0?config.VersionFile:AutomationRules.VersionFile(config.SourceFolder,config.ReleaseFolder,project.Name);if(file.Length>0)return config.TagPrefix+AutomationRules.ReadVersion(AutomationRules.ResolveFile(config.SourceFolder,file));}catch(Exception ex)when(ex is IOException or UnauthorizedAccessException or System.Xml.XmlException or System.Text.Json.JsonException or ArgumentException){}}
         return "";
     }
     private void InvalidateProjectCaches(IEnumerable<string> repositories)
@@ -59,6 +59,11 @@ public partial class MainWindow
     }
     private void RememberWorkspace(ManagedProject project,GitProjectState state)
     {
+        if(projectAutomation.TryGetValue(project.FullName,out var config)&&!ProjectAutomationPaths.SamePath(config.SourceFolder,state.Folder))
+        {
+            projectAutomation[project.FullName]=ProjectAutomationPaths.WithSource(config,state.Folder,project.Name);
+            releaseDirectoryStates.Remove(project.FullName);
+        }
         projectWorkspaces.RemoveAll(w=>w.Repository.Equals(project.FullName,StringComparison.OrdinalIgnoreCase));projectWorkspaces.Add(new(project.FullName,state.Folder,state.Branch));projectStates[project.FullName]=state;SaveProjects();if(projectsPage&&selectedProject==project.FullName)RenderProjectDetails(project);
     }
     private void Projects_Click(object sender,RoutedEventArgs e)
@@ -126,7 +131,8 @@ public partial class MainWindow
         var p=project;var writable=ProjectWritable(p);var info=ProjectSection(p.Name);info.Children.Add(ProjectAddressRow(p));info.Children.Add(ProjectText(p.Description.Length>0?p.Description:"还没有项目说明",13,p.Description.Length==0));
         info.Children.Add(ProjectText("项目同步："+(projectsSynced?.ToLocalTime().ToString("MM-dd HH:mm")??"尚未同步"),11,true));var infoActions=new WrapPanel();info.Children.Add(infoActions);
         ProjectAction(infoActions,"项目设置",()=>OpenProjectSettings(p),enabled:p.CanAdmin&&api.Token.Length>0);
-        RenderProjectAutomation(p);
+        var releaseConfig=projectAutomation.ContainsKey(p.FullName)?SuggestedAutomation(p):null;
+        RenderProjectAutomation(p,releaseConfig);
         var workspace=Workspace(p);var source=ProjectSection("源码工作区");
         if(workspace==null)source.Children.Add(ProjectText("关联现有 Git 仓库、初始化已有源码，或克隆远程项目到电脑。",13,true));
         else{
@@ -152,8 +158,8 @@ public partial class MainWindow
         ProjectAction(sourceActions,"克隆项目",()=>ProjectDialog(()=>CloneProjectDialog(p)),enabled:api.Token.Length>0);
         if(workspace!=null){ProjectAction(sourceActions,"打开目录",()=>ProjectDialog(()=>{if(!Directory.Exists(workspace.Folder))throw new IOException("关联目录已不存在。");WindowsServices.Open(workspace.Folder);}));ProjectAction(sourceActions,"解除关联",()=>ProjectDialog(()=>{projectWorkspaces.RemoveAll(w=>w.Repository==p.FullName);projectStates.Remove(p.FullName);SaveProjects();RenderProjectDetails(p);}));}
         foreach(var button in sourceActions.Children.OfType<Button>()){button.Width=126;button.SetResourceReference(StyleProperty,typeof(Button));}
-        var versions=ProjectSection("版本与安装包");var releaseConfig=projectAutomation.GetValueOrDefault(p.FullName);
-        versions.Children.Add(ProjectText(releaseConfig==null?"尚未关联本地发行目录。":"本地发行目录："+releaseConfig.ReleaseFolder+(Directory.Exists(releaseConfig.ReleaseFolder)?"":"（目录不存在，请重新关联）"),12,true));
+        var versions=ProjectSection("版本与安装包");
+        versions.Children.Add(ProjectText(string.IsNullOrEmpty(releaseConfig?.ReleaseFolder)?"尚未关联本地发行目录。":"本地发行目录："+releaseConfig.ReleaseFolder+(Directory.Exists(releaseConfig.ReleaseFolder)?"":"（目录不存在，请重新关联）"),12,true));
         if(releaseDirectoryStates.TryGetValue(p.FullName,out var directoryState))versions.Children.Add(ProjectText(directoryState.Message.Length>0?"本地发行包核对："+directoryState.Message+"   ·   检查时间："+ProjectTimeRules.Time(directoryState.CheckedAt):$"本地版本：{directoryState.Tag}   ·   本地附件：{directoryState.LocalCount}   ·   待上传 / 替换：{directoryState.PendingCount?.ToString()??"未核对"}   ·   待校验：{directoryState.UnverifiedCount}\n附件检查时间：{ProjectTimeRules.Time(directoryState.CheckedAt)}",12,true));
         else versions.Children.Add(ProjectText("本地待上传附件尚未核对，点击“同步版本”读取当前状态。",11,true));
         var versionActions=new WrapPanel();versions.Children.Add(versionActions);
@@ -197,6 +203,7 @@ public partial class MainWindow
     }
     private async Task InspectProject(ManagedProject p)
     {
+        if(!await EnsureSourceGit(this))return;
         var workspace=Workspace(p)??throw new IOException("请先关联本地目录。");projectStates.Remove(p.FullName);RenderProjectDetails(p);await Execute("源码检查",p.FullName,async ct=>{var state=await new GitWorkspace("").Inspect(workspace.Folder,ct);if(!ProjectRules.MatchesRemote(state.Remote,p.FullName))throw new IOException("本地 origin 与项目不一致，请重新关联正确的仓库。");state=await VerifySourceRemote(state,p.FullName,ct);RememberWorkspace(p,state);model.Status=p.Name+" · "+state.SyncSummary;},resources:["git:"+Path.GetFullPath(workspace.Folder)]);
     }
     private async Task<GitProjectState> VerifySourceRemote(GitProjectState state,string repo,CancellationToken ct)
@@ -218,7 +225,19 @@ public partial class MainWindow
         if(api.Token.Length==0){Login_Click(this,new());return;}
         var f=new Form(this,"创建项目",760,700);f.Label("所属账号："+settings.Account);var name=f.Text("项目名称");var description=f.Text("项目说明");var privateRepo=f.Check("私有项目（仅授权用户可访问）",true);var folder=f.Text("本地源码目录（可选，创建后自动准备上传）");var advanced=f.Advanced();CheckBox readme=null!;f.Into(advanced,()=>readme=f.Check("无本地源码时创建 README 初始提交"));
         f.Action("选择源码目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true){folder.Text=d.FolderName;if(name.Text.Trim().Length==0)name.Text=Rules.SafeSegment(Path.GetFileName(d.FolderName));}return Task.CompletedTask;});
-        f.Action("创建项目",async()=>{var n=name.Text.Trim();if(!Rules.ValidRepository("owner/"+n))throw new IOException("请填写有效的项目名称。");var path=folder.Text.Trim();if(path.Length>0&&!Directory.Exists(path))throw new IOException("源码目录不存在。");var d=description.Text.Trim();var privacy=privateRepo.IsChecked==true;var initialize=path.Length==0&&readme.IsChecked==true;ManagedProject? created=null;f.Close();await Execute("项目管理",settings.Account+"/"+n,async ct=>{created=await api.CreateProject(n,d,privacy,initialize,ct);currentOperation.Value!.Repository=created.FullName;InvalidateProjectCaches([created.FullName]);myProjects.RemoveAll(p=>p.FullName.Equals(created.FullName,StringComparison.OrdinalIgnoreCase));myProjects.Insert(0,created);selectedProject=created.FullName;SaveProjects();RenderProjects();model.Status="项目已创建："+created.FullName;},resources:["projects:"+settings.Account]);if(created!=null&&path.Length>0){var state=await ResolveWorkspaceRoot(this,created,path,created.DefaultBranch.Length>0?created.DefaultBranch:"main",true);if(state!=null){RememberWorkspace(created,state);SourceDialog(created);}}},true);
+        f.Action("创建项目",async()=>{
+            var n=name.Text.Trim();
+            if(!Rules.ValidRepository("owner/"+n))throw new IOException("请填写有效的项目名称。");
+            var path=folder.Text.Trim();
+            if(path.Length>0){
+                if(!await EnsureSourceGit(f))return;
+                await new GitWorkspace("").Diagnose(ProjectAutomationPaths.SourceDirectory(path),scanLifetime.Token,allowMissing:true);
+            }
+            var d=description.Text.Trim();var privacy=privateRepo.IsChecked==true;var initialize=path.Length==0&&readme.IsChecked==true;
+            ManagedProject? created=null;
+            f.Close();await Execute("项目管理",settings.Account+"/"+n,async ct=>{created=await api.CreateProject(n,d,privacy,initialize,ct);currentOperation.Value!.Repository=created.FullName;InvalidateProjectCaches([created.FullName]);myProjects.RemoveAll(p=>p.FullName.Equals(created.FullName,StringComparison.OrdinalIgnoreCase));myProjects.Insert(0,created);selectedProject=created.FullName;SaveProjects();RenderProjects();model.Status="项目已创建："+created.FullName;},resources:["projects:"+settings.Account]);
+            if(created!=null&&path.Length>0){var state=await ResolveWorkspaceRoot(this,created,path,created.DefaultBranch.Length>0?created.DefaultBranch:"main",true);if(state!=null){RememberWorkspace(created,state);SourceDialog(created);}}
+        },true);
         if(previewPath!=null){name.Text="GitstarNext";description.Text="自己的 GitHub 项目与版本管理工具";folder.Text=@"D:\Projects\GitstarNext";f.RenderPreview(previewPath);}f.ShowDialog();
     }
     private async Task OpenProjectSettings(ManagedProject p)
@@ -269,13 +288,13 @@ public partial class MainWindow
     {
         var f=new Form(this,"源码目录",740,530);f.Label("目标项目："+p.FullName);var folder=f.Text("源码目录",Workspace(p)?.Folder??"");f.Label("选择后自动检测 Git 根目录、关联状态与初始化需求。");var advanced=f.Advanced();TextBox branch=null!;f.Into(advanced,()=>branch=f.Text("初始化分支",p.DefaultBranch.Length>0?p.DefaultBranch:"main"));
         f.Action("选择目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true)folder.Text=d.FolderName;return Task.CompletedTask;});
-        f.Action("使用此目录",async()=>{var state=await ResolveWorkspaceRoot(f,p,folder.Text,branch.Text.Trim(),true);if(state==null)return;RememberWorkspace(p,state);model.Status="已切换源码根目录："+state.Folder;f.Close();},true);f.ShowDialog();
+        f.Action("使用此目录",async()=>{if(automaticPublishing.ContainsKey(p.FullName))throw new IOException("本项目正在同步发布，请完成后再切换目录。");var state=await ResolveWorkspaceRoot(f,p,folder.Text,branch.Text.Trim(),true);if(state==null)return;RememberWorkspace(p,state);model.Status="已切换源码根目录："+state.Folder;f.Close();},true);f.ShowDialog();
     }
     private void CloneProjectDialog(ManagedProject p)
     {
-        var f=new Form(this,"克隆项目",720,480);f.Label(p.FullName);var folder=f.Text("目标目录",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"source",p.Name));f.Label("目标目录必须不存在或为空；上级文件夹需存在。");
+        var f=new Form(this,"克隆项目",720,480);f.Label(p.FullName);var folder=f.Text("目标目录",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"source",p.Name));f.Label("请选择不存在或为空的目录。克隆时会创建缺少的上级文件夹。");
         f.Action("选择上级目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true)folder.Text=Path.Combine(d.FolderName,p.Name);return Task.CompletedTask;});
-        f.Action("克隆并关联",async()=>{var path=Path.GetFullPath(folder.Text);f.Close();await Execute("克隆",p.FullName,async ct=>{await api.EnsureFreshToken(ct);var git=new GitWorkspace(api.Token);await git.Clone(p.FullName,path,ct);RememberWorkspace(p,await git.Inspect(path,ct));model.Status="项目已克隆并关联。";},resources:["repo:"+p.FullName,"git:"+path]);},true);f.ShowDialog();
+        f.Action("克隆并关联",async()=>{var path=ProjectAutomationPaths.FullPath(folder.Text);if(automaticPublishing.ContainsKey(p.FullName))throw new IOException("本项目正在同步发布，请完成后再切换目录。");if(!await EnsureSourceGit(f))return;f.Close();await Execute("克隆",p.FullName,async ct=>{await api.EnsureFreshToken(ct);var git=new GitWorkspace(api.Token);await git.Clone(p.FullName,path,ct);RememberWorkspace(p,await git.Inspect(path,ct));model.Status="项目已克隆并关联。";},resources:["repo:"+p.FullName,"git:"+path]);},true);f.ShowDialog();
     }
     private void EditDraftDialog(ManagedProject p,ProjectVersion v)
     {

@@ -6,6 +6,7 @@ public static class ReleaseNotes
     public static string FilePath(string source,string configured)
     {
         if(!string.IsNullOrWhiteSpace(configured))return AutomationRules.ResolveFile(source,configured.Trim());
+        if(!Directory.Exists(source))return "";
         foreach(var name in new[]{"CHANGELOG.md","Changelog.md","changelog.md"}){
             var path=Path.Combine(source,name);if(File.Exists(path))return Path.GetFullPath(path);
         }

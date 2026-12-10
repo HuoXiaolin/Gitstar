@@ -11,6 +11,8 @@ public partial class MainWindow
     private async Task RefreshReleaseDirectoryStatus(string repo,CancellationToken ct,Task? versions=null)
     {
         if(!projectAutomation.TryGetValue(repo,out var config)){releaseDirectoryStates.Remove(repo);SaveProjects();return;}
+        if(myProjects.FirstOrDefault(p=>p.FullName.Equals(repo,StringComparison.OrdinalIgnoreCase)) is {} project)
+            config=SuggestedAutomation(project);
         var key=ProjectsKey;
         try{
             var plan=await Task.Run(()=>AutomationRules.Plan(config),ct);var prepared=await ReleaseAssetFiles.Inspect(plan.Assets,ct);
