@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Reflection.PortableExecutable;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -6,10 +7,26 @@ namespace Gitstar.Desktop;
 
 public partial class MainWindow
 {
+    // This small simulated NSIS package is inspected only. Smoke mode intercepts the actual installation.
+    internal static byte[] SilentPackageFixture()
+    {
+        using var stream = File.OpenRead(Path.Combine(Environment.SystemDirectory, "where.exe"));
+        using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+        var offset = pe.PEHeaders.SectionHeaders.Max(s => s.PointerToRawData + s.SizeOfRawData);
+        var bytes = new byte[offset + 64];
+        stream.Position = 0;
+        stream.ReadExactly(bytes.AsSpan(0, offset));
+        BitConverter.TryWriteBytes(bytes.AsSpan(offset + 4), 0xDEADBEEFu);
+        "NullsoftInst"u8.CopyTo(bytes.AsSpan(offset + 8));
+        BitConverter.TryWriteBytes(bytes.AsSpan(offset + 20), 32);
+        BitConverter.TryWriteBytes(bytes.AsSpan(offset + 24), 64);
+        return bytes;
+    }
+
     private async Task ManagedUpdatesSmoke(string path)
     {
         if (!smokeMode) throw new InvalidOperationException("Requires isolated storage");
-        var bytes = File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "where.exe"));
+        var bytes = SilentPackageFixture();
         var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes));
         var transport = new BulkSmokeTransport(bytes);
         api.Dispose();
@@ -19,13 +36,13 @@ public partial class MainWindow
         settings.Bindings = [];
         settings.DeleteInstalledPackages = false;
         installed = []; releases = []; packages = []; pendingInstallations = []; installedFresh = true;
-        InstalledApp Fixture(string name, bool portable)
+        InstalledApp Fixture(string name, bool portable, bool machine = false)
         {
             var root = Path.Combine(store.Root, "apps", name);
             Directory.CreateDirectory(root);
             var exe = Path.Combine(root, name + ".exe");
             File.WriteAllBytes(exe, [..bytes, 1]);
-            var app = new InstalledApp(name, name, "1.0.0", root, portable, ExecutablePath:exe, VersionSource:"程序产品版本");
+            var app = new InstalledApp(machine ? "LocalMachine/Registry64/" + name : name, name, "1.0.0", root, portable, ExecutablePath:exe, VersionSource:"程序产品版本");
             var repo = "example/" + name;
             installed.Add(app);
             settings.Bindings.Add(new() { AppId=app.Id, Repository=repo, ExecutablePath=exe });
@@ -126,9 +143,69 @@ public partial class MainWindow
         await DownloadCard(single);
         var singleVerified = defaultOn && restarts.SequenceEqual([editor.ExecutablePath, runningPortable.ExecutablePath])
             && pendingInstallations.Count == 0 && model.Cards.Count == 0 && taskCoordinator.Count == 0;
-        passed &= retryable && retried && singleVerified;
+        // Unknown EXEs must not close a running application or silently fall back to a wizard.
+        var unsupported = Fixture("Unknown", false);
+        var unrecognizedBytes = File.ReadAllBytes(Path.Combine(Environment.SystemDirectory, "where.exe"));
+        var originalRelease = releases.Last();
+        var unknownAsset = originalRelease.Assets.Single() with
+        {
+            Size=unrecognizedBytes.Length, Digest="sha256:" + Convert.ToHexString(SHA256.HashData(unrecognizedBytes))
+        };
+        releases[^1] = originalRelease with {Assets=[unknownAsset]};
+        PlanUpdates();
+        Display();
+        var unknownCard = model.Cards.Single(c=>c.Update!.App.Id==unsupported.Id);
+        var unknownFile = Path.Combine(settings.DownloadFolder, unknownAsset.Name);
+        File.WriteAllBytes(unknownFile, unrecognizedBytes);
+        await RecordPackage(unknownCard.Release, unknownAsset, unknownFile, settings.DownloadFolder, CancellationToken.None);
+        var unknownItem = AddPendingInstallation(unknownCard, unknownCard.Release, unknownFile);
+        var closeAttempted = false;
+        managedRunningSmoke = _ => { closeAttempted=true; return true; };
+        await RunManagedBatch([PrepareJob(unknownCard, unknownItem)], settings.DownloadFolder, false);
+        var unknownSkipped = !closeAttempted && launches==2 && pendingInstallations.Any(p=>p.Id==unknownItem.Id)
+            && pendingInstallationMessages.GetValueOrDefault(unknownItem.Id)?.Contains("静默安装") == true && File.Exists(unknownFile);
+        passed &= retryable && retried && singleVerified && unknownSkipped;
+        var firstMachine = Fixture("MachineOne", false, true);
+        var secondMachine = Fixture("MachineTwo", false, true);
+        var ordinary = Fixture("UserOnly", false);
+        PlanUpdates();
+        Display();
+        var prompts = 0;
+        var normalInstalls = 0;
+        var inspected = new List<string>();
+        batchConsentSmoke = start =>
+        {
+            if (start.Verb != "runas" || start.ArgumentList.Count != 4 || start.ArgumentList[0] != BatchInstallProtocol.Command)
+                throw new IOException("Incorrect batch authorization");
+            prompts++;
+            throw new System.ComponentModel.Win32Exception(1223);
+        };
+        managedRunningSmoke = exe => { inspected.Add(exe); return false; };
+        newInstallLaunchSmoke = (file, _) =>
+        {
+            if (Path.GetFileName(file) != "UserOnly-x64-setup.exe") throw new IOException("Unexpected install after denied consent");
+            normalInstalls++;
+            return Task.CompletedTask;
+        };
+        matchedScanSmoke = _ => Task.FromResult(installed.Select(app =>
+            app.Id == ordinary.Id && normalInstalls > 0 ? app with {Version="2.0.0"} : app).ToList());
+        var mixed = new[] { firstMachine, ordinary, secondMachine }.Select(app =>
+            PrepareJob(model.Cards.Single(c=>c.Update!.App.Id==app.Id))).ToArray();
+        await ManagedUpdateDialog(this, mixed, form =>
+        {
+            var option = form.Fields.Children.OfType<CheckBox>().Single(c=>c.Content is string text && text.Contains("管理员权限"));
+            if (!option.IsEnabled || option.IsChecked != true) { form.Close(); return; }
+            var start = form.Buttons.Children.OfType<Button>().Single(b=>Equals(b.Content,"更新所选（3）"));
+            start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        });
+        var denied = pendingInstallations.Where(p=>p.App.Id==firstMachine.Id || p.App.Id==secondMachine.Id).ToArray();
+        var deniedOnce = prompts == 1 && normalInstalls == 1 && inspected.SequenceEqual([ordinary.ExecutablePath])
+            && denied.Length == 2 && denied.All(i=>File.Exists(i.Package.Path)
+                && pendingInstallationMessages.GetValueOrDefault(i.Id)?.Contains("取消本批管理员授权") == true);
+        passed &= deniedOnce;
         File.WriteAllText(Path.ChangeExtension(path, ".managed.json"), JsonSerializer.Serialize(new {
-            passed, launches, restarts, runningChecks, batchRequests, batchRestarts, retryable, retried, singleVerified,
+            prompts, deniedOnce, normalInstalls, inspected,
+            passed, launches, restarts, runningChecks, batchRequests, batchRestarts, retryable, retried, singleVerified, unknownSkipped,
             transport.Requests, Pending=pendingInstallations.Count,
             Remaining=model.Cards.Select(c=>c.Title), Operations=operations.Select(o=>new{o.Kind,o.State,o.Results}),
             RealNetwork=false, RealInstaller=false

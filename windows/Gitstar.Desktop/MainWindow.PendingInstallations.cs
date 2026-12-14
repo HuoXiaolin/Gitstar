@@ -122,7 +122,8 @@ public partial class MainWindow
         return new(){Release=release,Update=update,Transfer=TransferFor(update)};
     }
 
-    private async Task ContinuePendingInstallation(PendingInstallation item, bool? managedBackup=null, CancellationToken batchToken=default)
+    private async Task ContinuePendingInstallation(PendingInstallation item, bool? managedBackup=null, CancellationToken batchToken=default,
+        BatchInstallSession? session=null)
     {
         if(exit||quitting||batchToken.IsCancellationRequested||pendingInstallationBusy.Contains(item.Id))return;
         var managed = managedBackup.HasValue;
@@ -153,7 +154,7 @@ public partial class MainWindow
                 }
                 if(package.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)&&!Rules.IsCompatibleMsiTemplate(await Task.Run(()=>WindowsServices.MsiPlatform(package),ct),Environment.Is64BitOperatingSystem))throw new IOException("MSI 与当前 Windows 架构不兼容，请重新选择下载文件。");
                 if(managedBackup is bool keepBackup){
-                    try { await ApplyManagedUpdate(item,card,keepBackup,ct); }
+                    try { await ApplyManagedUpdate(item,card,keepBackup,ct,session); }
                     catch(Exception error)
                     {
                         if (pendingInstallations.Any(entry => entry.Id == item.Id))
@@ -178,7 +179,7 @@ public partial class MainWindow
                     pendingInstallationMessages.TryAdd(item.Id, "尚未确认达到目标版本，可继续处理或重新检测。");
                     currentOperation.Value!.Results.Add("待处理："+pendingInstallationMessages[item.Id]);
                 }
-            },background:batchToken.CanBeCanceled,resources:managed
+            },background:managed || batchToken.CanBeCanceled,resources:managed
                 ? ["file:"+item.Package.Path,"app:"+card.Update!.App.Id,"managed-install"]
                 : ["file:"+item.Package.Path,"app:"+card.Update!.App.Id],transfer:card.Transfer,parentToken:batchToken);
         }finally{

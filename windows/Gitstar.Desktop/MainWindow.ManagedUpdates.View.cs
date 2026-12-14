@@ -9,6 +9,7 @@ public partial class MainWindow
     private sealed record UpdateJob(Card Card, Asset? Asset, PendingInstallation? Pending, string Problem)
     {
         public string FileName => Pending?.Package.AssetName ?? Asset?.Name ?? "";
+        public bool UseBatchPermission { get; init; }
     }
 
     private UpdateJob PrepareJob(Card card, PendingInstallation? pending = null)
@@ -55,8 +56,10 @@ public partial class MainWindow
 
     private Task RequestPendingUpdate(PendingInstallation item)
     {
+        if (item.NewInstall != null)
+            return ContinueNewInstallation(item, silent:settings.ManageLocalUpdates);
         if (!settings.ManageLocalUpdates || unavailablePendingPackages.Contains(item.Id)
-            || !SupportsManagedPackage(item) || PendingCard(item) is not { } card)
+            || PendingCard(item) is not { } card)
             return ContinuePendingInstallation(item);
         return ManagedUpdateDialog(downloadDecisions is { IsVisible:true } owner ? owner : this, [PrepareJob(card, item)]);
     }
@@ -89,7 +92,7 @@ public partial class MainWindow
             title.FontWeight = FontWeights.SemiBold;
             title.TextWrapping = TextWrapping.Wrap;
             details.Children.Add(title);
-            var action = card.Update!.App.Portable ? "替换" : "安装";
+            var action = card.Update!.App.Portable ? "替换" : "静默安装";
             var source = job.Pending != null ? "已下载，直接" + action : "下载后" + action;
             var label = job.Problem.Length > 0 ? job.Problem : $"{source} · {job.FileName}";
             var info = ProjectText($"{card.Repository}  ·  {label}", 12, true);
@@ -98,6 +101,7 @@ public partial class MainWindow
             details.Children.Add(info);
             var app = card.Update.App;
             var path = card.Update.Binding.ExecutablePath.Length > 0 ? card.Update.Binding.ExecutablePath : app.ExecutablePath;
+            if (app.ComponentPaths.Length > 0) path = app.Location;
             if (path.Length == 0 || jobs.Count(other => other.Card.Title.Equals(card.Title, StringComparison.OrdinalIgnoreCase)) > 1)
             {
                 var location = ProjectText(path.Length == 0 ? "未识别主程序路径，无法自动关闭或重开。" : path, 12, true);
@@ -112,6 +116,10 @@ public partial class MainWindow
             form.Fields.Children.Add(check);
             rows.Add((check, job));
         }
+        var share = form.Check("本批系统级安装只申请一次管理员权限", true);
+        share.Visibility = jobs.Length > 1 && jobs.Any(job => !job.Card.Update!.App.Portable)
+            ? Visibility.Visible : Visibility.Collapsed;
+        share.ToolTip = "先下载并校验所选安装包。仅本批需要管理员权限的安装共用授权，结束后自动释放。取消授权不影响普通更新。";
         var backup = form.Check("备份便携软件旧程序（默认不备份）");
         backup.Visibility = jobs.Any(job => job.Card.Update!.App.Portable) ? Visibility.Visible : Visibility.Collapsed;
         if (jobs is [{ Pending: { } pendingItem }])
@@ -143,6 +151,7 @@ public partial class MainWindow
             all.IsEnabled = rows.Any(row => row.Check.IsEnabled);
             all.IsChecked = selected.Length == 0 ? false : selected.Length == rows.Count(row => row.Check.IsEnabled) ? true : null;
             backup.IsEnabled = selected.Any(job => job.Card.Update!.App.Portable);
+            share.IsEnabled = selected.Length > 1 && selected.Any(job => !job.Card.Update!.App.Portable);
             start.IsEnabled = selected.Length > 0;
             start.Content = jobs.Length == 1 ? "开始更新" : $"更新所选（{selected.Length}）";
             var pending = selected.Count(job => job.Pending != null);
@@ -169,10 +178,10 @@ public partial class MainWindow
         if (form.Tag is not UpdateJob[] chosen) return;
         if (chosen.Any(job => job.Pending == null) && !ConfirmDownloadSettings(root)) return;
         if (account != PackagesKey || exit || quitting) return;
-        await RunManagedBatch(chosen, root, backup.IsChecked == true);
+        await RunManagedBatch(chosen, root, backup.IsChecked == true, share.IsEnabled && share.IsChecked == true);
     }
 
-    private async Task RunManagedBatch(UpdateJob[] jobs, string root, bool backup)
+    private async Task RunManagedBatch(UpdateJob[] jobs, string root, bool backup, bool sharePermission = true)
     {
         var account = PackagesKey;
         if (taskCoordinator.Uses("managed-batch")) { model.Status = "已有批量更新任务正在处理。"; return; }
@@ -184,15 +193,20 @@ public partial class MainWindow
                 var parent = currentOperation.Value!;
                 var verified = 0;
                 RefreshPendingInstallationRows();
-                for (var index = 0; index < jobs.Length; index++)
+                var queue = jobs;
+                BatchInstallTarget[] files = [];
+                if (sharePermission && jobs.Length > 1 && (smokeMode || !BatchInstallScope.IsAdministrator()))
+                    (queue, files) = await PrepareBatchInstallers(jobs, root, account, parent, ct);
+                await using var session = files.Length == 0 ? null : new BatchInstallSession(files, smokeMode ? batchConsentSmoke : null);
+                for (var index = 0; index < queue.Length; index++)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (account != PackagesKey || quitting || exit) return;
-                    var job = jobs[index];
+                    var job = queue[index];
                     var card = job.Card;
                     var update = card.Update!;
                     var label = $"{card.Title} · {update.TargetVersion}";
-                    model.Status = $"批量更新 {index + 1}/{jobs.Length} · {label}";
+                    model.Status = $"批量更新 {index + 1}/{queue.Length} · {label}";
                     try
                     {
                         if (card.Transfer.Active || pendingInstallationBusy.Contains(job.Pending?.Id ?? ""))
@@ -201,7 +215,8 @@ public partial class MainWindow
                         {
                             if (!pendingInstallations.Any(p => p.Id == item.Id && p.Package == item.Package))
                                 throw new IOException("待办已变化，请重新核对。");
-                            await ContinuePendingInstallation(item, backup, ct);
+                            await ContinuePendingInstallation(item, backup, ct, job.UseBatchPermission
+                                ? session ?? throw new IOException("本批授权已结束。") : null);
                         }
                         else
                         {
@@ -213,10 +228,12 @@ public partial class MainWindow
                         ct.ThrowIfCancellationRequested();
                         if (account != PackagesKey || quitting || exit) return;
                         var current = InstalledVersion.Find(installed, update.Binding.AppId);
-                        if (installedFresh && current is { VersionNeedsReview:false, ExecutablePath.Length:>0 }
+                        if (installedFresh && current != null &&
+                            (PendingInstallationRules.ConfirmedComponents(update.App, current, update.TargetVersion, card.Release.Prerelease)
+                            || current is { VersionNeedsReview:false, ExecutablePath.Length:>0 }
                             && !current.VersionSource.StartsWith("注册表", StringComparison.Ordinal)
                             && current.ExecutablePath.Equals(update.App.ExecutablePath, StringComparison.OrdinalIgnoreCase)
-                            && InstallerVersionRules.Compare(current.Version, update.TargetVersion, card.Release.Prerelease) is >= 0)
+                            && InstallerVersionRules.Compare(current.Version, update.TargetVersion, card.Release.Prerelease) is >= 0))
                         {
                             verified++;
                             parent.Results.Add("成功：" + label);

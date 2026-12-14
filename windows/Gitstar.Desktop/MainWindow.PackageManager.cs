@@ -138,7 +138,7 @@ public partial class MainWindow
         if(smokeMode&&packageManagerInstallSmoke!=null){await ManagedPackageFiles.Verify(package);await packageManagerInstallSmoke(package);return;}
         if(!Rules.IsWindowsInstallCandidate(new(0,package.AssetName,package.Size,"","")))throw new IOException("请选择适用于当前 Windows 的 EXE、MSI 或 ZIP 文件。");
         var pending=pendingInstallations.FirstOrDefault(item=>item.Package.Path.Equals(package.Path,StringComparison.OrdinalIgnoreCase));
-        if(pending!=null){await ContinuePendingInstallation(pending);return;}
+        if(pending!=null){await RequestPendingUpdate(pending);return;}
         string? linkedContext=null;
         var matches=settings.Bindings.Where(binding=>binding.Repository.Equals(package.Repository,StringComparison.OrdinalIgnoreCase)&&package.Tag.StartsWith(binding.TagPrefix,StringComparison.Ordinal)&&(!package.Prerelease||binding.IncludePrerelease)&&(binding.AssetPattern.Length==0||package.AssetName.Contains(binding.AssetPattern,StringComparison.OrdinalIgnoreCase))).Select(binding=>(Binding:binding,App:InstalledVersion.Find(installed,binding.AppId))).Where(item=>item.App!=null).ToArray();
         if(matches.Length>0){
@@ -147,10 +147,10 @@ public partial class MainWindow
             if(PendingInstallationRules.Installed(item,settings.Bindings,installed,installedFresh)){
                 if(match.App!.Portable){DialogMessage.Show(owner,"该安装位置已达到此安装包版本。可导出保留，或选择更新的版本。","已安装此版本");return;}
                 linkedContext=$"已关联 {match.App!.Name}，本机版本 {match.App.Version}。将重新打开所选版本的安装器，由安装器决定修复、重装或降级。";
-            }else{PendingInstallationRules.Upsert(pendingInstallations,item);SavePendingInstallations();RefreshPendingInstallationRows();await ContinuePendingInstallation(item);return;}
+            }else{PendingInstallationRules.Upsert(pendingInstallations,item);SavePendingInstallations();RefreshPendingInstallationRows();await RequestPendingUpdate(item);return;}
         }
         if(DialogMessage.Show(owner,$"打开 {package.AssetName}？\n\n仓库：{package.Repository}\n版本：{package.Tag}\n"+(package.Path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)?"此压缩包将解压到独立目录并打开文件夹。":linkedContext??"此安装包尚未关联本机软件，安装后可在“软件管理”中添加关联。"),"打开已下载安装包",MessageBoxButton.OKCancel)!=MessageBoxResult.OK)return;
-        if(linkedContext==null&&NewInstallationRules.Installable(new(0,package.AssetName,package.Size,"",""))){var fresh=QueueRecentInstallation(package);await ContinuePendingInstallation(fresh);return;}
+        if(linkedContext==null&&NewInstallationRules.Installable(new(0,package.AssetName,package.Size,"",""))){var fresh=QueueRecentInstallation(package);await RequestPendingUpdate(fresh);return;}
         await Execute("安装","打开 "+package.AssetName,async ct=>{
             await Task.Run(()=>ManagedPackageFiles.Verify(package,ct),ct);ct.ThrowIfCancellationRequested();
             if(package.Path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)){var check=await Task.Run(()=>InstallerCompatibility.InspectExe(package.Path,Environment.Is64BitOperatingSystem),ct);if(!check.Compatible)throw new IOException("此 EXE 与当前 Windows 架构不兼容。");}

@@ -58,11 +58,50 @@ internal static class ManagedUpdateChecks
         check(!ManagedUpdateRules.ShouldReopen("",path,false) && !ManagedUpdateRules.ShouldReopen(path,path,true)
             && !ManagedUpdateRules.ShouldReopen(path,second.ExecutablePath,false),"inactive, self-restarted and alternate paths are not launched");
         const string msi = @"C:\Download Folder\App 2.0.msi";
-        var managedMsi = MainWindow.BoundInstallerStart(msi,true);
+        var managedMsi = SilentInstaller.Prepare(msi).Start;
         check(managedMsi.FileName == Path.Combine(Environment.SystemDirectory, "msiexec.exe")
-            && managedMsi.ArgumentList.SequenceEqual(["/i",msi,"/passive","/norestart"]),
-            "managed MSI uses system installer with progress, a single file argument, and no automatic reboot");
-        check(MainWindow.BoundInstallerStart(msi,false).FileName == msi && MainWindow.BoundInstallerStart(path,true).ArgumentList.Count == 0,
-            "manual installs and third party executables receive no speculative switches");
+            && managedMsi.ArgumentList.SequenceEqual(["/i",msi,"/quiet","/norestart"]),
+            "MSI uses unattended installation without progress UI or automatic restart");
+        var root = Directory.CreateTempSubdirectory("Gitstar-silent-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "App-x64-setup.exe");
+            var bytes = MainWindow.SilentPackageFixture();
+            File.WriteAllBytes(file,bytes);
+            var plan = SilentInstaller.Prepare(file);
+            check(plan.Engine=="NSIS" && plan.Start.FileName==file && plan.Start.ArgumentList.SequenceEqual(["/S"]),
+                "NSIS uses case-sensitive silent mode with no launch option");
+            bool Refused()
+            {
+                try { SilentInstaller.Prepare(file); return false; } catch (IOException) { return true; }
+            }
+            File.WriteAllBytes(file, bytes[..^1]);
+            check(Refused(), "truncated installers are not launched");
+            bytes[^64]=1;
+            File.WriteAllBytes(file,bytes);
+            check(Refused(), "NSIS uninstaller does not run as an update");
+            File.Copy(Environment.ProcessPath!,file,true);
+            check(Refused(), "a generic executable with setup in the filename cannot fall back to a wizard");
+            var suite = Directory.CreateDirectory(Path.Combine(root.FullName,"Demo Suite")).FullName;
+            var uninstaller = Path.Combine(suite,"uninstall.exe");
+            var first = Path.Combine(Directory.CreateDirectory(Path.Combine(suite,"DemoDoc")).FullName,"demo-doc.exe");
+            var worker = Path.Combine(Path.GetDirectoryName(first)!,"demo-render-worker.exe");
+            var secondEntry = Path.Combine(Directory.CreateDirectory(Path.Combine(suite,"DemoTable")).FullName,"demo-table.exe");
+            var unrelated = Path.Combine(Path.GetDirectoryName(first)!,"other-worker.exe");
+            foreach (var pathToCreate in new[]{uninstaller,first,secondEntry,worker,unrelated}) File.WriteAllBytes(pathToCreate, []);
+            var old = new InstalledApp("CurrentUser/Registry64/Demo Suite","Demo Suite","1.0","", RegisteredVersion:"1.0");
+            var suiteApp = WindowsServices.DetectRegisteredComponents(old with {Version="2.0",RegisteredVersion="2.0"}, uninstaller,default);
+            var entries = WindowsServices.UpdatePrograms(suiteApp, "");
+            check(entries.SetEquals([first,secondEntry]) && suiteApp.Location==suite, "suite entry points resolved without picking an arbitrary primary executable");
+            check(WindowsServices.UpdateProcessPaths(suiteApp,entries).SetEquals([first,secondEntry,worker]),
+                "only verified adjacent suite workers close and helpers are not restart targets");
+            check(PendingInstallationRules.ConfirmedComponents(old,suiteApp,"v2.0",false)
+                && !PendingInstallationRules.ConfirmedComponents(old with{Location=@"D:\Other"},suiteApp,"v2.0",false)
+                && !PendingInstallationRules.ConfirmedComponents(old,suiteApp,"v3.0",false),
+                "suite completion requires the original registration, component files and expected version");
+            check(WindowsServices.DetectRegisteredComponents(old with{Name="Other App"},uninstaller,default).ComponentPaths.Length==0,
+                "shared or unrelated folders cannot provide automatic close targets");
+        }
+        finally { root.Delete(true); }
     }
 }

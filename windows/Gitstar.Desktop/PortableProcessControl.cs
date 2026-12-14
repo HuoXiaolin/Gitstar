@@ -42,7 +42,37 @@ internal static class PortableProcessControl
         try { return running.Count > 0; }
         finally { foreach (var process in running) process.Dispose(); }
     }
-    internal static async Task Stop(Process process,IReadOnlySet<string> paths,bool terminate,CancellationToken ct)
+
+    // Snapshot before any close request. A tray application can have no main window,
+    // and a multi-process application may have several processes at the same path.
+    internal static async Task<string[]> CloseManagedPrograms(IReadOnlySet<string> entries,
+        IReadOnlySet<string> targets, CancellationToken ct)
+    {
+        if (targets.Count == 0) return [];
+        using var self = Process.GetCurrentProcess();
+        var running = await Task.Run(() => Find(targets), ct);
+        string[] reopen;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (running.Count == 0) return [];
+            if (running.Any(p => p.Id == Environment.ProcessId || !p.HasExited && p.SessionId != self.SessionId))
+                throw new IOException("当前程序或其他会话正在使用此安装位置，已跳过更新。");
+            reopen = entries.Where(entry => running.Any(p => IsProgram(p, entry))).ToArray();
+            await Task.WhenAll(running.Select(p => Stop(p, targets, true, ct, waitForHelpers:true)));
+        }
+        finally { foreach (var process in running) process.Dispose(); }
+
+        var remaining = await Task.Run(() => Find(targets), ct);
+        try
+        {
+            if (remaining.Any(p => !p.HasExited))
+                throw new IOException("程序已重新运行，未覆盖正在使用的文件，请稍后重试。");
+        }
+        finally { foreach (var process in remaining) process.Dispose(); }
+        return reopen;
+    }
+    internal static async Task Stop(Process process,IReadOnlySet<string> paths,bool terminate,CancellationToken ct,bool waitForHelpers=false)
     {
         ct.ThrowIfCancellationRequested();if(process.Id==Environment.ProcessId)throw new IOException("当前 Gitstar 不能在运行中替换自身，请使用安装包或退出后替换。");
         try{
@@ -50,7 +80,7 @@ internal static class PortableProcessControl
             if(process.MainModule?.FileName is not {} path||!paths.Contains(Path.GetFullPath(path)))throw new IOException("运行中的程序位置已变化，未关闭其他程序。");
             var requested=process.CloseMainWindow();
             // Windowless helper processes often exit only after the main window has closed.
-            if(requested || !terminate){using var graceful=CancellationTokenSource.CreateLinkedTokenSource(ct);graceful.CancelAfter(GracefulCloseTimeout);try{await process.WaitForExitAsync(graceful.Token);}catch(OperationCanceledException)when(!ct.IsCancellationRequested){}}
+            if(requested || !terminate || waitForHelpers){using var graceful=CancellationTokenSource.CreateLinkedTokenSource(ct);graceful.CancelAfter(GracefulCloseTimeout);try{await process.WaitForExitAsync(graceful.Token);}catch(OperationCanceledException)when(!ct.IsCancellationRequested){}}
             ct.ThrowIfCancellationRequested();if(process.HasExited)return;
             if(!terminate)throw new IOException("软件仍在运行，请从窗口或托盘彻底退出后重试。");
             using var current=Process.GetProcessById(process.Id);

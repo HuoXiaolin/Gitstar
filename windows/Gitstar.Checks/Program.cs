@@ -71,6 +71,7 @@ void Check(bool value,string label){if(!value)throw new Exception("FAIL: "+label
 StartupAndReminderChecks.Run(Check);
 BindingManagementChecks.Run(Check);
 ManagedUpdateChecks.Run(Check);
+await BatchInstallChecks.Run(Check);
 await AuthenticationChecks.Run(Check);
 FollowHistoryChecks.Run(Check);
 ProgramVersion Executable(string name,string product,string version,string fileVersion="")=>new(Path.Combine("C:\\Apps\\Example",name),product,product,version,fileVersion);

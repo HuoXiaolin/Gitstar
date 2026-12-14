@@ -12,7 +12,7 @@ public partial class MainWindow
     private async Task RecentInstallationSmoke(string path)
     {
         settings.Bindings=[];installed=[];packages=[];pendingInstallations=[];settings.DownloadSelections=[];settings.DownloadFolder=Path.Combine(store.Root,"downloads");
-        var bytes=File.ReadAllBytes(Environment.ProcessPath!);var hash=Convert.ToHexString(SHA256.HashData(bytes));
+        var bytes=SilentPackageFixture();var hash=Convert.ToHexString(SHA256.HashData(bytes));
         var setup=new Asset(1,"ExampleEditor-Setup-x64.exe",bytes.Length,"https://api.github.com/repos/example/ExampleEditor/releases/assets/1","sha256:"+hash);
         var release=new Release(101,"example/ExampleEditor","v2.1.2","ExampleEditor","",false,DateTimeOffset.UtcNow,"",[setup,setup with{Id=2,Name="ExampleEditor.exe"},setup with{Id=3,Name="SHA256SUMS.txt"}]);
         ChannelFilter.SelectedIndex=0;var defaultSave=false;var multi=false;var checkboxVisible=false;Exception? failed=null;
@@ -29,7 +29,7 @@ public partial class MainWindow
         var program=Path.Combine(store.Root,"apps","ExampleEditor.exe");Directory.CreateDirectory(Path.GetDirectoryName(program)!);File.WriteAllBytes(program,bytes);
         var app=new InstalledApp("fixture/new-editor","ExampleEditor","2.1.2",Path.GetDirectoryName(program)!,ExecutablePath:program,VersionSource:"程序产品版本");
         var scans=0;var launches=0;newInstallScanSmoke=_=>Task.FromResult(++scans==1?new List<InstalledApp>():[app]);newInstallLaunchSmoke=(_,_)=>{launches++;return Task.CompletedTask;};
-        var item=QueueRecentInstallation(packages.Single());await ContinuePendingInstallation(item);
+        var item=QueueRecentInstallation(packages.Single());await ContinueNewInstallation(item,true,selection.Managed);
         var bound=settings.Bindings.SingleOrDefault();var association=bound?.Repository==release.Repository&&bound.ExecutablePath==program&&pendingInstallations.Count==0&&launches==1;
         using(var saved=new LocalStore(store.Root))association&=saved.Get("settings",new Settings()).Bindings.Any(binding=>binding.Repository==release.Repository&&binding.ExecutablePath==program);
         var incomplete=QueueRecentInstallation(packages.Single()); // Existing association follows normal update handling; use a new repository for the unfinished-install fixture.
@@ -51,7 +51,7 @@ public partial class MainWindow
         var oldPendingCleared=pendingInstallations.Count==0&&updates.Count==1&&updates[0].Asset?.Name==stableAsset.Name
             &&ReferenceEquals(betaTransfer,TransferFor(updates[0]))&&betaTransfer.Label=="";
         installed=[app with{Version="0.6.67"}];PlanUpdates();var finalStableComplete=updates.Count==0;
-        var passed=defaultSave&&multi&&checkboxVisible&&association&&preserved&&restartRetains&&oldPendingCleared&&finalStableComplete&&stableDefault;
+        var passed=selection.Managed&&defaultSave&&multi&&checkboxVisible&&association&&preserved&&restartRetains&&oldPendingCleared&&finalStableComplete&&stableDefault;
         File.WriteAllText(Path.ChangeExtension(path,".recent-install.json"),JsonSerializer.Serialize(new{Passed=passed,DefaultOnlySaves=defaultSave,MultiFileDownloadsInstallOnlyChosenFile=multi,InstallChoiceAlwaysVisible=checkboxVisible,AutomaticBindingUsesActualInstalledPath=association,UnconfirmedInstallRemainsPending=preserved,RestartRetainsSourceAndBaseline=restartRetains,InstalledPreviewPendingClearedAndStableInstallerRecommended=oldPendingCleared,InstalledStableHasNoUpdateReminder=finalStableComplete,RememberedPreviewReplacedByStableDefault=stableDefault,RealInstallerStarted=false}));
         if(!passed)throw new IOException("Recent installation regression");
     }

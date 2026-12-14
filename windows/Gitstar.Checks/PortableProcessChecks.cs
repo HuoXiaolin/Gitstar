@@ -30,7 +30,11 @@ internal static class PortableProcessChecks
             }
             var rejected=false;try{await PortableProcessControl.Stop(unrelated,paths,true,CancellationToken.None);}catch(IOException){rejected=true;}check(rejected&&!unrelated.HasExited,"portable close refuses a process outside the reviewed replacement targets");
             using(var cancelled=new CancellationTokenSource()){cancelled.Cancel();rejected=false;try{await PortableProcessControl.Stop(first,paths,true,cancelled.Token);}catch(OperationCanceledException){rejected=true;}check(rejected&&!first.HasExited,"cancelling before portable auto-close leaves the target process running");}
-            await PortableProcessControl.Stop(first,paths,true,CancellationToken.None);check(first.HasExited&&!unrelated.HasExited,"automatic portable close terminates only its own non-windowed target when graceful close is unavailable");
+            var previouslyRunning = await PortableProcessControl.CloseManagedPrograms(paths, paths, CancellationToken.None);
+            check(first.HasExited && !unrelated.HasExited && previouslyRunning.SequenceEqual([program]),
+                "managed close handles a windowless target and remembers only the running installation for restart");
+            check((await PortableProcessControl.CloseManagedPrograms(paths, paths, CancellationToken.None)).Length == 0,
+                "an inactive target is not scheduled for restart");
             check(await PortableProcessControl.CloseForUpdate(program, paths, CancellationToken.None) == false && !unrelated.HasExited,
                 "a same-name copy elsewhere does not trigger a restart for the inactive target");
             var updated=original.Concat(new byte[]{42}).ToArray();

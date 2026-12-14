@@ -47,10 +47,20 @@ public partial class MainWindow
         CheckBox? installAfter=null;ComboBox? installFile=null;var installChoices=new List<Asset>();
         if(!install){installAfter=f.Check("下载后安装，并自动关联到本机软件管理");installAfter.Name="InstallAfterDownload";f.RegisterName(installAfter.Name,installAfter);installAfter.ToolTip="可选择一个 Windows EXE/MSI。安装后核对实际路径与版本；无法唯一识别时保留待确认入口。";installFile=f.Select("用于安装的文件（其他所选文件只保存）",[]);installFile.Name="InstallAfterDownloadFile";f.RegisterName(installFile.Name,installFile);var installLabel=(FrameworkElement)f.Fields.Children[f.Fields.Children.Count-2];f.Fields.Children.Remove(installAfter);f.Fields.Children.Remove(installLabel);f.Fields.Children.Remove(installFile);selectionBox.Child=null;var summary=new StackPanel();summary.Children.Add(selectionRow);installAfter.Margin=new Thickness(0,8,0,0);summary.Children.Add(installAfter);summary.Children.Add(installLabel);installFile.Margin=new Thickness(0,5,0,0);summary.Children.Add(installFile);selectionBox.Child=summary;installFile.Visibility=installLabel.Visibility=Visibility.Collapsed;installAfter.Checked+=(_,_)=>RefreshInstallChoice();installAfter.Unchecked+=(_,_)=>RefreshInstallChoice();}
         CheckBox? manage = null, backup = null;
+        var closeNotice = ProjectText("请先保存工作。更新会关闭目标程序，6 秒后仍未退出的进程将被结束。", 12, true);
+        closeNotice.TextWrapping = TextWrapping.Wrap;
+        closeNotice.Margin = new Thickness(0, 6, 0, 0);
+        closeNotice.Visibility = Visibility.Collapsed;
+        if (installAfter != null && settings.ManageLocalUpdates && selectionBox.Child is StackPanel recent)
+        {
+            recent.Children.Add(closeNotice);
+            installAfter.Checked += (_, _) => closeNotice.Visibility = Visibility.Visible;
+            installAfter.Unchecked += (_, _) => closeNotice.Visibility = Visibility.Collapsed;
+        }
         if (install)
         {
             var portable = card.Update!.App.Portable;
-            manage = f.Check(portable ? "下载后自动替换便携软件" : "下载后托管安装", settings.ManageLocalUpdates);
+            manage = f.Check(portable ? "下载后自动替换便携软件" : "下载后后台静默安装", settings.ManageLocalUpdates);
             if (portable) backup = f.Check("备份旧程序（默认不备份）");
             var options = new WrapPanel();
             foreach (var control in new[] { manage, backup }.OfType<CheckBox>())
@@ -63,18 +73,21 @@ public partial class MainWindow
             var summary = new StackPanel();
             summary.Children.Add(selectionRow);
             summary.Children.Add(options);
+            summary.Children.Add(closeNotice);
             selectionBox.Child = summary;
             manage.Checked += (_, _) => UpdateMode();
             manage.Unchecked += (_, _) => UpdateMode();
-            f.Label(ManagedUpdateNotice + " 关闭自动处理或选择不支持的文件后，可从「下载待处理」继续。");
+            f.Label("更新后只重开原先运行的程序。未开启自动处理或无法识别安装包时，可从「下载待处理」继续。");
         }
-        else f.Label("可勾选多个文件，依次下载；默认仅保存。勾选“下载后安装”可指定一个 EXE/MSI，完成下载后打开安装器；历史版本安装包会保留。");
+        else f.Label("默认仅保存。勾选“下载后安装”可指定一个 EXE/MSI。" +
+            (settings.ManageLocalUpdates ? "后台静默安装后只重开原先运行的程序。无法识别的安装包会保留待办。" : "下载后将打开安装器。"));
         void UpdateMode()
         {
             if (manage == null || download == null) return;
             manage.IsEnabled = choices.SelectedIndex >= 0 && choices.SelectedIndex < assets.Count
                 && ManagedUpdateRules.Supported(assets[choices.SelectedIndex], card.Update!.App.Portable, System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
             var enabled = manage.IsEnabled && manage.IsChecked == true;
+            closeNotice.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
             if (backup != null) backup.IsEnabled = enabled;
             download.Content = enabled ? (backup == null ? "下载并安装" : "下载并替换") : "开始下载";
         }
@@ -154,7 +167,7 @@ public partial class MainWindow
             settings.DownloadFolder=root;Save();f.Tag=new PackageSelection(current,selected,root,!install&&current.Id!=latest?.Id)
             {
                 InstallAssetId = installId,
-                Managed = manage is { IsEnabled: true, IsChecked: true },
+                Managed = manage is { IsEnabled: true, IsChecked: true } || installId != null && settings.ManageLocalUpdates,
                 Backup = backup is { IsEnabled: true, IsChecked: true }
             };f.Close();return Task.CompletedTask;
         },true);

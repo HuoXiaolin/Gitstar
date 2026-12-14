@@ -38,7 +38,7 @@ public partial class MainWindow
         var detected=smokeMode&&newInstallScanSmoke!=null?await newInstallScanSmoke(ct):await Task.Run(()=>WindowsServices.Scan(portable,bindings,known,ct),ct);
         ct.ThrowIfCancellationRequested();if(account!=PackagesKey||exit||quitting||generation!=inventoryGeneration)throw new OperationCanceledException("账号、运行状态或安装复检批次已改变。");SetInstalled(detected,true);PlanUpdates();Display();return detected;
     }
-    private async Task ContinueNewInstallation(PendingInstallation item,bool reopenInstaller=false)
+    private async Task ContinueNewInstallation(PendingInstallation item,bool reopenInstaller=false,bool silent=false)
     {
         if(item.NewInstall==null||exit||quitting||!pendingInstallationBusy.Add(item.Id))return;
         var account=PackagesKey;var state=TransferFor(PendingRelease(item),true);RefreshPendingInstallationRows();
@@ -51,10 +51,13 @@ public partial class MainWindow
                     if(item.Package.Path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)){
                         var compatibility=await Task.Run(()=>InstallerCompatibility.InspectExe(item.Package.Path,Environment.Is64BitOperatingSystem),ct);if(!compatibility.Compatible)throw new IOException("安装包与当前 Windows 架构不兼容。");
                     }else if(!Rules.IsCompatibleMsiTemplate(await Task.Run(()=>WindowsServices.MsiPlatform(item.Package.Path),ct),Environment.Is64BitOperatingSystem))throw new IOException("安装包与当前 Windows 架构不兼容。");
+                    var installer = silent ? await Task.Run(() => SilentInstaller.Prepare(item.Package.Path), ct) : null;
                     state.Stage("记录安装前的软件状态");var before=await ScanNewInstallationInventory(account,ct);if(pendingInstallations.All(entry=>entry.Id!=item.Id))return;
+                    if (installer != null) await Task.Run(()=>ManagedPackageFiles.Verify(item.Package,ct),ct);
                     if(!item.NewInstall.Started){item=item with{NewInstall=new(before.ToArray(),true)};var index=pendingInstallations.FindIndex(entry=>entry.Id==item.Id);if(index<0)return;pendingInstallations[index]=item;SavePendingInstallations();}
-                    ct.ThrowIfCancellationRequested();state.Stage("等待安装器完成");pendingInstallationMessages[item.Id]="安装器已打开，完成后将检测软件并自动关联仓库。";RefreshPendingInstallationRows();
-                    if(smokeMode&&newInstallLaunchSmoke!=null)await newInstallLaunchSmoke(item.Package.Path,ct);
+                    ct.ThrowIfCancellationRequested();state.Stage(silent?"后台静默安装":"等待安装器完成");pendingInstallationMessages[item.Id]=silent?"正在后台安装，完成后将检测软件并自动关联仓库。":"安装器已打开，完成后将检测软件并自动关联仓库。";RefreshPendingInstallationRows();
+                    if(smokeMode)await (newInstallLaunchSmoke??throw new IOException("缺少隔离安装测试数据。"))(item.Package.Path,ct);
+                    else if (installer != null) await installer.Run(ct);
                     else{using var process=Process.Start(new ProcessStartInfo(item.Package.Path){UseShellExecute=true})??throw new IOException("无法跟踪安装器，请完成安装后点击“核对安装”。");await process.WaitForExitAsync(ct);}
                 }
                 foreach(var delay in opening?InstallerRecheckDelays:new[]{0}){
@@ -62,8 +65,11 @@ public partial class MainWindow
                     state.Stage("检测安装结果并关联仓库");var detected=await ScanNewInstallationInventory(account,ct);if(pendingInstallations.All(entry=>entry.Id!=item.Id))return;
                     if(NewInstallationRules.Candidates(item,detected).Length>1)break;
                 }
-                state.Finish("待核对安装");pendingInstallationMessages[item.Id]="尚未找到唯一、已验证的新安装程序；完成安装后点“核对安装”，或在“更多”中手动关联。";
-            },resources:["file:"+item.Package.Path,"new-install:"+account],transfer:state);
+                state.Finish("待核对安装");model.Status=pendingInstallationMessages[item.Id]="尚未找到唯一、已验证的新安装程序。完成安装后点“核对安装”，或在“更多”中手动关联。";
+                currentOperation.Value?.Results.Add("待处理："+pendingInstallationMessages[item.Id]);
+            },background:silent,resources:silent ? ["file:"+item.Package.Path,"new-install:"+account,"managed-install"]
+                : ["file:"+item.Package.Path,"new-install:"+account],transfer:state);
+            if (silent && pendingInstallations.Any(entry=>entry.Id==item.Id)) pendingInstallationMessages[item.Id]=model.Status;
         }finally{pendingInstallationBusy.Remove(item.Id);if(state.Active)state.Finish("待核对安装");RefreshPendingInstallationRows();}
     }
 }

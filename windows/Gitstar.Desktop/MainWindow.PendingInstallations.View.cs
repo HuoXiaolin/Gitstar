@@ -68,8 +68,12 @@ public partial class MainWindow
             var linked=PendingCard(pending)!=null;var busy=pendingInstallationBusy.Contains(id);
             row.Status.Text=pendingInstallationMessages.GetValueOrDefault(id)??(pending.NewInstall!=null?"下载来源已记录；安装后将自动检测并关联本机软件。":linked?"安装包已保存，可继续安装；关闭列表或重启软件后仍会保留。":"原软件关联或安装位置已变化，请先核对匹配。");
             row.Install.Content=busy?"处理中…":pending.NewInstall is {} fresh?fresh.Started?"核对安装":"打开安装器":!linked?"核对关联":unavailablePendingPackages.Contains(id)?"重新下载":pending.App.Portable||pending.Package.Path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)?"处理替换":"打开安装器";
-            if (!busy && linked && settings.ManageLocalUpdates && !unavailablePendingPackages.Contains(id) && SupportsManagedPackage(pending))
-                row.Install.Content="托管更新";
+            if (!busy && settings.ManageLocalUpdates && !unavailablePendingPackages.Contains(id))
+            {
+                if (pending.NewInstall is { Started:false }) row.Install.Content="静默安装";
+                else if (pending.NewInstall == null && linked)
+                    row.Install.Content=SupportsManagedPackage(pending) ? "托管更新" : "查看选项";
+            }
             row.More.Visibility=pending.NewInstall!=null?Visibility.Visible:Visibility.Collapsed;row.More.IsEnabled=!busy;
             row.Install.IsEnabled=!busy;
             row.Selection.IsEnabled=!busy;if(busy)selectedPendingInstallations.Remove(id);

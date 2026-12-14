@@ -119,7 +119,9 @@ public static partial class WindowsServices
         }
         if(!evidence.NeedsReview && evidence.Path.Length==0 && location.Length>0 && !Directory.Exists(location))evidence=new("未知","登记安装路径已失效，需确认当前主程序",""){NeedsReview=true};
         else if(!evidence.NeedsReview && evidence.Path.Length==0&&app.ExecutablePath.Length>0)evidence=new("未知","原安装位置的主程序缺失或无法读取版本，需核对路径",""){NeedsReview=true};
-        return app with{Version=evidence.Version,ExecutablePath=evidence.Path,VersionSource=evidence.Source,RegisteredVersion=declared,VersionDetails=evidence.Details,VersionNeedsReview=evidence.NeedsReview};
+        var detected=app with{Version=evidence.Version,ExecutablePath=evidence.Path,VersionSource=evidence.Source,RegisteredVersion=declared,VersionDetails=evidence.Details,VersionNeedsReview=evidence.NeedsReview,ComponentPaths=[]};
+        return !app.Portable && !evidence.NeedsReview && evidence.Path.Length==0 && app.ExecutablePath.Length==0
+            ? DetectRegisteredComponents(detected,ProgramPath(record.Uninstall),ct) : detected;
     }
     private static List<InstalledApp> MergeInstallRecords(IEnumerable<InstalledApp> source)
     {

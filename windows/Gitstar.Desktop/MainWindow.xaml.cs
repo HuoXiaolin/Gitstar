@@ -368,7 +368,8 @@ public partial class MainWindow : Window
         if((sender as Button)?.Tag is not Card card)return;
         await DownloadCard(card);
     }
-    private async Task DownloadCard(Card card,bool bypassPending=false,PackageSelection? prepared=null,CancellationToken batchToken=default)
+    private async Task DownloadCard(Card card,bool bypassPending=false,PackageSelection? prepared=null,CancellationToken batchToken=default,
+        Action<PendingInstallation>? collectForBatch=null)
     {
         if(card.Update?.PublicPageOnly==true){WindowsServices.Open(card.Release.Url);return;}
         if(card.Transfer.Active)return;
@@ -449,9 +450,17 @@ public partial class MainWindow : Window
         }
         // The download task must release the application and file locks before installation.
         if(managedInstallation!=null&&!stopDownloads&&downloadAccount==PackagesKey&&!batchToken.IsCancellationRequested)
-            await ContinuePendingInstallation(managedInstallation,selection.Backup,batchToken);
+        {
+            if (collectForBatch != null) collectForBatch(managedInstallation);
+            else await ContinuePendingInstallation(managedInstallation,selection.Backup,batchToken);
+        }
         if(!install&&selection.Assets.Count>1)model.Status=$"所选 {selection.Assets.Count} 个文件，已保存 {savedCount} 个。"+(stopDownloads?"后续下载已停止。":"可在任务记录查看各文件结果。");
-        if(newInstallation!=null&&downloadAccount==PackagesKey&&!quitting&&!exit){if(!stopDownloads){if(newInstallation.NewInstall!=null)await ContinueNewInstallation(newInstallation,true);else await ContinuePendingInstallation(newInstallation);}else OpenDownloadDecisionList();}
+        if(newInstallation!=null&&downloadAccount==PackagesKey&&!quitting&&!exit)
+        {
+            if(stopDownloads) OpenDownloadDecisionList();
+            else if(newInstallation.NewInstall!=null) await ContinueNewInstallation(newInstallation,true,selection.Managed);
+            else await ContinuePendingInstallation(newInstallation, selection.Managed ? false : null);
+        }
     }
     private static readonly int[] InstallerRecheckDelays = [0, 2000, 5000];
 
@@ -478,16 +487,24 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private async Task RunBoundInstaller(Card card, string account, CancellationToken ct, PendingInstallation item, string? runningProgram=null)
+    private async Task RunBoundInstaller(Card card, string account, CancellationToken ct, PendingInstallation item,
+        SilentInstaller? installer=null, string[]? reopen=null, BatchInstallSession.Lease? authorized=null)
     {
         var state=card.Transfer;
         ct.ThrowIfCancellationRequested();
-        using var process = smokeMode ? null : Process.Start(BoundInstallerStart(item.Package.Path, runningProgram != null))
-            ?? throw new IOException("无法跟踪安装器，请安装后重新核对版本。");
-        state.Stage("安装器运行中");
+        state.Stage(installer == null ? "安装器运行中" : "后台静默安装 · " + installer.Engine);
+        var succeeded = true;
         try{
             if(smokeMode)await (newInstallLaunchSmoke??throw new IOException("Missing isolated installer fixture"))(item.Package.Path,ct);
-            else await process!.WaitForExitAsync(ct);
+            else if (authorized != null) await authorized.Run(ct);
+            else if (installer != null) await installer.Run(ct);
+            else
+            {
+                using var process = Process.Start(new ProcessStartInfo(item.Package.Path) { UseShellExecute = true })
+                    ?? throw new IOException("无法跟踪安装器，请安装后重新核对版本。");
+                await process.WaitForExitAsync(ct);
+                succeeded = process.ExitCode == 0;
+            }
             if (settings.Account != account || exit || quitting) return;
             var verified = await RecheckInstaller(item, account, state, ct);
             if (settings.Account != account || exit || quitting) return;
@@ -497,9 +514,10 @@ public partial class MainWindow : Window
                 state.Detail = "检测到已安装版本：" + verified.Version;
                 model.Status = card.Title + " 已核对安装版本 " + verified.Version;
                 Display();
-                if (runningProgram is {Length: > 0}) await ReopenUpdatedProgram(runningProgram, verified.ExecutablePath, ct);
-                if (process == null || process.ExitCode == 0)
-                    await CleanupInstalledPackages(item.Package.Path, prompt:runningProgram==null);
+                var verifiedPaths = WindowsServices.UpdatePrograms(verified, verified.ExecutablePath);
+                foreach (var program in reopen ?? [])
+                    if (verifiedPaths.Contains(program)) await ReopenUpdatedProgram(program, program, ct);
+                if (succeeded) await CleanupInstalledPackages(item.Package.Path, prompt:installer==null);
             }
             else if (pendingInstallations.Any(entry => entry.Id == item.Id))
             {
@@ -542,8 +560,8 @@ public partial class MainWindow : Window
         f.Label("默认每天刷新一次，也可设为仅手动。切换页面只显示缓存；点击「检查更新」或托盘「立即检查更新」可强制刷新，不受周期限制。后台不下载；关闭窗口收起托盘。");
         var autoBind=f.Check("自动关联可靠匹配的本机软件",settings.AutoBindMatchedSoftware);
         f.Label("打开「自动匹配 / 批量关联」时，自动添加软件登记的 GitHub 仓库或唯一同名仓库。相似名称、简介和在线搜索结果仍需确认。");
-        var manageUpdates=f.Check("下载后自动安装或替换本机软件",settings.ManageLocalUpdates);
-        f.Label("手动发起更新后，Gitstar 会尝试正常关闭软件，并在更新后重新打开原先运行的程序。关闭此选项后，单项下载默认留在「下载待处理」。");
+        var manageUpdates=f.Check("下载后静默安装或自动替换本机软件",settings.ManageLocalUpdates);
+        f.Label(ManagedUpdateNotice + " 关闭后，单项更新默认只下载。");
         f.Section("消息提醒");var messageFrequency=f.Select("消息轮询周期",NotificationSchedule.Labels,Array.IndexOf(NotificationSchedule.Minutes,NotificationSchedule.Normalize(settings.NotificationIntervalMinutes)));
         f.Label("默认跟随软件更新检查，也可独立设置消息周期或仅手动刷新。未读消息在消息按钮右上角显示小红点。服务器最短请求间隔与失败暂缓重试仍生效；消息窗口始终可手动刷新。");
         RenderUsage(f,previewPath);

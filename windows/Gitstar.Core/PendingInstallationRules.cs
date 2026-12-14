@@ -73,9 +73,21 @@ public static class PendingInstallationRules
     public static bool Installed(PendingInstallation item,IEnumerable<Binding> bindings,IEnumerable<InstalledApp> apps,bool fresh)
     {
         if(!fresh)return false;
-        var app=CurrentApp(item,bindings,apps);if(app==null||!HasVerifiedExecutable(app))return false;
+        var app=CurrentApp(item,bindings,apps);if(app==null||app.VersionNeedsReview)return false;
+        if (app.ComponentPaths.Length > 0 && ProgramPath(item).Length == 0)
+            return ConfirmedComponents(item.App, app, item.TargetVersion, item.Package.Prerelease);
+        if(!HasVerifiedExecutable(app))return false;
         var expected=PathKey(ProgramPath(item));if(expected.Length>0&&PathKey(app.ExecutablePath)!=expected)return false;
         return InstallerVersionRules.Compare(app.Version,item.TargetVersion,item.Package.Prerelease) is >=0;
+    }
+    public static bool ConfirmedComponents(InstalledApp original, InstalledApp current, string target, bool prerelease)
+    {
+        if (current.VersionNeedsReview || current.ComponentPaths.Length == 0 || current.Location.Length == 0
+            || !original.Id.Equals(current.Id, StringComparison.OrdinalIgnoreCase)
+            || !original.Name.Equals(current.Name, StringComparison.OrdinalIgnoreCase)
+            || original.Location.Length > 0 && PathKey(original.Location) != PathKey(current.Location)
+            || !original.ComponentPaths.All(path => current.ComponentPaths.Contains(path, StringComparer.OrdinalIgnoreCase))) return false;
+        return InstallerVersionRules.Compare(current.RegisteredVersion, target, prerelease) is >= 0;
     }
     private static bool HasVerifiedExecutable(InstalledApp app)=>!app.VersionNeedsReview && app.ExecutablePath.Length>0
         && !app.VersionSource.StartsWith("注册表",StringComparison.Ordinal);

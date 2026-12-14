@@ -40,6 +40,24 @@ public static partial class WindowsServices
         return result == success ? text.ToString() : "";
     }
 
+    internal static bool MachineMsi(string path)
+    {
+        if (MsiOpenDatabase(Path.GetFullPath(path), IntPtr.Zero, out var database) != 0) return false;
+        try
+        {
+            if (MsiDatabaseOpenView(database, "SELECT `Value` FROM `Property` WHERE `Property`='ALLUSERS'", out var view) != 0)
+                return false;
+            try
+            {
+                if (MsiViewExecute(view, 0) != 0 || MsiViewFetch(view, out var record) != 0) return false;
+                try { return ReadMsiText((StringBuilder value, ref uint size) => (int)MsiRecordGetString(record, 1, value, ref size)) == "1"; }
+                finally { MsiCloseHandle(record); }
+            }
+            finally { MsiCloseHandle(view); }
+        }
+        finally { MsiCloseHandle(database); }
+    }
+
     private static List<string> MsiInstalledExecutables(string product, CancellationToken ct)
     {
         var paths = new List<string>();

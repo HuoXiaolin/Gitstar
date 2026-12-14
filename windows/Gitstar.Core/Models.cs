@@ -19,6 +19,7 @@ public enum UpdateSort { Published, RepositoryUpdated }
 public record StarGroup(string Id, string Name, string Source, List<string> Repositories, string Description="", bool IsPrivate=false);
 public record InstalledApp(string Id, string Name, string Version, string Location, bool Portable = false, string RepositoryHint = "",string ExecutablePath="",string VersionSource="注册表",string RegisteredVersion="",string[]? AliasIds=null)
 {
+    public string[] ComponentPaths { get; init; } = [];
     public string VersionDetails {get;init;}="";
     public bool VersionNeedsReview {get;init;}
 }
