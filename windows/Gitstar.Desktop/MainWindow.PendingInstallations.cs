@@ -122,22 +122,27 @@ public partial class MainWindow
         return new(){Release=release,Update=update,Transfer=TransferFor(update)};
     }
 
-    private async Task ContinuePendingInstallation(PendingInstallation item)
+    private async Task ContinuePendingInstallation(PendingInstallation item, bool? managedBackup=null, CancellationToken batchToken=default)
     {
-        if(exit||quitting||pendingInstallationBusy.Contains(item.Id))return;
+        if(exit||quitting||batchToken.IsCancellationRequested||pendingInstallationBusy.Contains(item.Id))return;
+        var managed = managedBackup.HasValue;
+        var account = PackagesKey;
         item = ResolvePendingTarget(item);
         if(item.NewInstall!=null){await ContinueNewInstallation(item);return;}
         var card=PendingCard(item);
+        if(managed && (card==null || unavailablePendingPackages.Contains(item.Id)))return;
         if(card==null){model.Status="原软件关联或安装位置已变化，请在软件管理中核对匹配。";Reminders_Click(this,new RoutedEventArgs());return;}
         if(unavailablePendingPackages.Contains(item.Id)){await DownloadCard(card,true);return;}
         pendingInstallationBusy.Add(item.Id);RefreshPendingInstallationRows();
         try{
             await Execute("安装",item.App.Name+" · "+item.Package.Tag,async ct=>{
+                if (account!=PackagesKey || !pendingInstallations.Any(p=>p.Id==item.Id && p.Package==item.Package)) return;
                 if(!await PackageFiles.Matches(item.Package,ct)){
-                    unavailablePendingPackages.Add(item.Id);pendingInstallationMessages[item.Id]="安装包不存在或内容已改变，请重新下载。";model.Status=pendingInstallationMessages[item.Id];return;
+                    unavailablePendingPackages.Add(item.Id);pendingInstallationMessages[item.Id]="安装包不存在或内容已改变，请重新下载。";model.Status=pendingInstallationMessages[item.Id];
+                    currentOperation.Value!.Results.Add("待处理："+model.Status);return;
                 }
                 if(smokeMode&&pendingInstallationSmokeAction!=null){await pendingInstallationSmokeAction(item);return;}
-                await ScanMatchedAsync();ReconcilePendingInstallations();
+                await ScanMatchedAsync(ct,afterChange:true);PlanUpdates();Display();
                 if(pendingInstallations.All(entry=>entry.Id!=item.Id))return;
                 if(PendingInstallationRules.Installed(item,settings.Bindings,installed,installedFresh))return;
                 ct.ThrowIfCancellationRequested();card=PendingCard(item)??throw new IOException("软件关联已变化，请重新核对安装位置。");
@@ -147,16 +152,35 @@ public partial class MainWindow
                     if(!platform.Compatible){unavailablePendingPackages.Add(item.Id);pendingInstallationMessages[item.Id]="安装包与当前 Windows 架构不兼容，请重新下载。";return;}
                 }
                 if(package.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)&&!Rules.IsCompatibleMsiTemplate(await Task.Run(()=>WindowsServices.MsiPlatform(package),ct),Environment.Is64BitOperatingSystem))throw new IOException("MSI 与当前 Windows 架构不兼容，请重新选择下载文件。");
-                if(PortableUpdateRules.ReplaceFiles(card.Update!.App,package)){
+                if(managedBackup is bool keepBackup){
+                    try { await ApplyManagedUpdate(item,card,keepBackup,ct); }
+                    catch(Exception error)
+                    {
+                        if (pendingInstallations.Any(entry => entry.Id == item.Id))
+                        {
+                            state.Finish("继续安装");
+                            state.Detail = pendingInstallationMessages[item.Id] = error is OperationCanceledException ? "更新已停止，请核对版本后继续。" : error.Message;
+                        }
+                        throw;
+                    }
+                    finally
+                    {
+                        if (state.Active) state.Finish(pendingInstallations.Any(entry => entry.Id == item.Id) ? "继续安装" : "");
+                    }
+                }else if(PortableUpdateRules.ReplaceFiles(card.Update!.App,package)){
                     string? extracted=null;if(package.EndsWith(".zip",StringComparison.OrdinalIgnoreCase))extracted=await Task.Run(()=>WindowsServices.ExtractPortable(package),ct);
                     state.Finish("替换后核对版本",true);await PortableUpdateDialog(card,package,extracted,ct:ct);
                 }else{
-                    ct.ThrowIfCancellationRequested();var process=Process.Start(new ProcessStartInfo(package){UseShellExecute=true})??throw new IOException("无法跟踪安装器，请安装后重新核对版本。");
-                    state.Stage("安装器运行中");await ObserveInstaller(process, card, settings.Account, ct, item);
+                    await RunBoundInstaller(card, settings.Account, ct, item);
                 }
                 if (pendingInstallations.Any(entry => entry.Id == item.Id))
+                {
                     pendingInstallationMessages.TryAdd(item.Id, "尚未确认达到目标版本，可继续处理或重新检测。");
-            },resources:["file:"+item.Package.Path,"app:"+card.Update!.App.Id],transfer:card.Transfer);
+                    currentOperation.Value!.Results.Add("待处理："+pendingInstallationMessages[item.Id]);
+                }
+            },background:batchToken.CanBeCanceled,resources:managed
+                ? ["file:"+item.Package.Path,"app:"+card.Update!.App.Id,"managed-install"]
+                : ["file:"+item.Package.Path,"app:"+card.Update!.App.Id],transfer:card.Transfer,parentToken:batchToken);
         }finally{
             pendingInstallationBusy.Remove(item.Id);ReconcilePendingInstallations();RefreshPendingInstallationRows();
         }

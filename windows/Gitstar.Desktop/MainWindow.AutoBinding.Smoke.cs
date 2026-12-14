@@ -24,6 +24,25 @@ public partial class MainWindow
         {
             try
             {
+                if (settings.AutoBindMatchedSoftware)
+                {
+                    var persisted = store.Get("settings", new Settings());
+                    var snapshot = store.Get(CacheKey + "/installed", new InstalledSnapshot(DateTimeOffset.MinValue, []));
+                    var expected = new[] { "fixture1", "fixture2", "fixture5" };
+                    if (!persisted.Bindings.Select(b => b.AppId).Order().SequenceEqual(expected)
+                        || !snapshot.Apps.Select(app => app.Id).Order().SequenceEqual(expected)
+                        || rows.Any(row => row.Selected || expected.Contains(row.App.Id))
+                        || rows.Single(row => row.App.Id == "fixture4").Repository != "z7786/wenxi"
+                        || save.IsEnabled || table.Items.Count != 6)
+                        throw new IOException("Automatic software association did not persist just the reliable matches.");
+                    form.Fields.Children.OfType<Expander>().Single().IsExpanded = true;
+                    Capture(form, path);
+                    File.WriteAllText(Path.ChangeExtension(path, ".interaction.json"), JsonSerializer.Serialize(new
+                    {
+                        AutoBound = persisted.Bindings.Count, Manual = rows.Count, Snapshot = snapshot.Apps.Count, Narrow = narrow
+                    }));
+                    return;
+                }
                 var item = rows.Single(row => row.Name == "文析助手");
                 var suggested = item.Repository == "z7786/wenxi" && !item.Selected && item.Reason.Contains("简介");
                 filter.Text = "文析";

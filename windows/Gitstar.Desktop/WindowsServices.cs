@@ -139,6 +139,7 @@ public sealed partial class GitWorkspace
         foreach(var arg in args)psi.ArgumentList.Add(arg);
         psi.Environment["GIT_TERMINAL_PROMPT"]="0";
         psi.Environment["GCM_INTERACTIVE"]="0";
+        if(args is ["rev-parse","--show-toplevel"])psi.Environment["LC_ALL"]="C";
         foreach(var key in new[]{"GIT_ASKPASS","SSH_ASKPASS","GITSTAR_ASKPASS_MODE","GITSTAR_OAUTH_TOKEN"})psi.Environment.Remove(key);
         if(token.Length>0) {psi.Environment["GIT_ASKPASS"]=Environment.ProcessPath!;psi.Environment["GITSTAR_ASKPASS_MODE"]="1";psi.Environment["GITSTAR_OAUTH_TOKEN"]=token;}
         return psi;
@@ -162,7 +163,14 @@ public sealed partial class GitWorkspace
         var stdout=process.StandardOutput.ReadToEndAsync(ct); var stderr=process.StandardError.ReadToEndAsync(ct);
         try {await process.WaitForExitAsync(ct);} catch {try{process.Kill(true);}catch{}throw;}
         var output=await stdout; var error=await stderr;
-        if(process.ExitCode!=0){var safe=error.Replace(token.Length>0?token:"\0","[已隐藏]");var auth=safe.Contains("unable to get password from user",StringComparison.OrdinalIgnoreCase)||safe.Contains("Authentication failed",StringComparison.OrdinalIgnoreCase)||safe.Contains("terminal prompts disabled",StringComparison.OrdinalIgnoreCase)||safe.Contains("could not read Username",StringComparison.OrdinalIgnoreCase);var sync=safe.Contains("fetch first",StringComparison.OrdinalIgnoreCase)||safe.Contains("non-fast-forward",StringComparison.OrdinalIgnoreCase)||safe.Contains("stale info",StringComparison.OrdinalIgnoreCase);throw new GitCommandException(process.ExitCode,(auth?"此操作需要有效的 GitHub 授权，请在 Gitstar 设置中重新登录或核对仓库权限。\n":sync?"推送已停止：远端提交与本地不一致，请点击源码工作区的“核对同步”。\n\nGit 原始信息：\n":"Git 操作失败：")+safe[..Math.Min(safe.Length,1200)]);}
+        if(process.ExitCode!=0){
+            if(process.ExitCode==128 && args is ["rev-parse","--show-toplevel"] &&
+                IdentifyOwnershipError(folder,error) is {} ownership)throw ownership;
+            var safe=error.Replace(token.Length>0?token:"\0","[已隐藏]");
+            var auth=safe.Contains("unable to get password from user",StringComparison.OrdinalIgnoreCase)||safe.Contains("Authentication failed",StringComparison.OrdinalIgnoreCase)||safe.Contains("terminal prompts disabled",StringComparison.OrdinalIgnoreCase)||safe.Contains("could not read Username",StringComparison.OrdinalIgnoreCase);
+            var sync=safe.Contains("fetch first",StringComparison.OrdinalIgnoreCase)||safe.Contains("non-fast-forward",StringComparison.OrdinalIgnoreCase)||safe.Contains("stale info",StringComparison.OrdinalIgnoreCase);
+            throw new GitCommandException(process.ExitCode,(auth?"此操作需要有效的 GitHub 授权，请在 Gitstar 设置中重新登录或核对仓库权限。\n":sync?"推送已停止：远端提交与本地不一致，请点击源码工作区的“核对同步”。\n\nGit 原始信息：\n":"Git 操作失败：")+safe[..Math.Min(safe.Length,1200)]);
+        }
         return output.TrimEnd();
     }
     public async Task<string> Review(string folder,CancellationToken ct)
@@ -175,7 +183,7 @@ public sealed partial class GitWorkspace
         GitHubClient.Validate(repo);
         if(string.IsNullOrWhiteSpace(message))throw new ArgumentException("请填写提交说明。");
         await Run(folder,ct,"check-ref-format","--branch",branch);
-        var top=Path.GetFullPath(await Run(folder,ct,"rev-parse","--show-toplevel"));
+        var top=await ReadRepositoryRoot(folder,ct);
         if(!top.TrimEnd('\\','/').Equals(Path.GetFullPath(folder).TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase))throw new IOException("请选择仓库根目录。");
         if((await Run(folder,ct,"diff","--cached","--name-only")).Length>0)throw new IOException("仓库已有暂存内容，请先处理，避免上传未选文件。");
         var current=await Run(folder,ct,"branch","--show-current"); if(current!=branch)throw new IOException("目标分支与当前分支不一致，请先在 Git 中切换分支。");

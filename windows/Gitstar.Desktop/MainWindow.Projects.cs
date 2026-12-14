@@ -156,6 +156,7 @@ public partial class MainWindow
         ProjectAction(sourceActions,"核对同步",()=>CheckProjectSync(p),enabled:workspace!=null);
         ProjectAction(sourceActions,"切换 / 关联目录",()=>ProjectDialog(()=>LinkProjectDialog(p)));
         ProjectAction(sourceActions,"克隆项目",()=>ProjectDialog(()=>CloneProjectDialog(p)),enabled:api.Token.Length>0);
+        if(workspace!=null)ProjectAction(sourceActions,"修复 Git 权限",()=>RepairProjectGitOwnership(p));
         if(workspace!=null){ProjectAction(sourceActions,"打开目录",()=>ProjectDialog(()=>{if(!Directory.Exists(workspace.Folder))throw new IOException("关联目录已不存在。");WindowsServices.Open(workspace.Folder);}));ProjectAction(sourceActions,"解除关联",()=>ProjectDialog(()=>{projectWorkspaces.RemoveAll(w=>w.Repository==p.FullName);projectStates.Remove(p.FullName);SaveProjects();RenderProjectDetails(p);}));}
         foreach(var button in sourceActions.Children.OfType<Button>()){button.Width=126;button.SetResourceReference(StyleProperty,typeof(Button));}
         var versions=ProjectSection("版本与安装包");
@@ -204,7 +205,20 @@ public partial class MainWindow
     private async Task InspectProject(ManagedProject p)
     {
         if(!await EnsureSourceGit(this))return;
-        var workspace=Workspace(p)??throw new IOException("请先关联本地目录。");projectStates.Remove(p.FullName);RenderProjectDetails(p);await Execute("源码检查",p.FullName,async ct=>{var state=await new GitWorkspace("").Inspect(workspace.Folder,ct);if(!ProjectRules.MatchesRemote(state.Remote,p.FullName))throw new IOException("本地 origin 与项目不一致，请重新关联正确的仓库。");state=await VerifySourceRemote(state,p.FullName,ct);RememberWorkspace(p,state);model.Status=p.Name+" · "+state.SyncSummary;},resources:["git:"+Path.GetFullPath(workspace.Folder)]);
+        var workspace=Workspace(p)??throw new IOException("请先关联本地目录。");
+        projectStates.Remove(p.FullName);RenderProjectDetails(p);
+        await Execute("源码检查",p.FullName,async ct=>{
+            var git=new GitWorkspace("");
+            var state=await ReadWithOwnershipRepair(this,git,()=>git.Inspect(workspace.Folder,ct),ct);
+            if(state==null)
+            {
+                currentOperation.Value!.Results.Add("待处理：Git 仓库仍需确认信任。");
+                model.Status=p.Name+" · 待修复 Git 仓库权限";
+                return;
+            }
+            if(!ProjectRules.MatchesRemote(state.Remote,p.FullName))throw new IOException("本地 origin 与项目不一致，请重新关联正确的仓库。");
+            state=await VerifySourceRemote(state,p.FullName,ct);RememberWorkspace(p,state);model.Status=p.Name+" · "+state.SyncSummary;
+        },resources:["git:"+Path.GetFullPath(workspace.Folder)]);
     }
     private async Task<GitProjectState> VerifySourceRemote(GitProjectState state,string repo,CancellationToken ct)
     {
@@ -231,7 +245,10 @@ public partial class MainWindow
             var path=folder.Text.Trim();
             if(path.Length>0){
                 if(!await EnsureSourceGit(f))return;
-                await new GitWorkspace("").Diagnose(ProjectAutomationPaths.SourceDirectory(path),scanLifetime.Token,allowMissing:true);
+                var git=new GitWorkspace("");
+                var source=ProjectAutomationPaths.SourceDirectory(path);
+                var ct=scanLifetime.Token;
+                if(await ReadWithOwnershipRepair(f,git,()=>git.Diagnose(source,ct,allowMissing:true),ct)==null)return;
             }
             var d=description.Text.Trim();var privacy=privateRepo.IsChecked==true;var initialize=path.Length==0&&readme.IsChecked==true;
             ManagedProject? created=null;

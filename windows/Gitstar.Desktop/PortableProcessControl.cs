@@ -12,6 +12,36 @@ internal static class PortableProcessControl
     {
         var found=new List<Process>();foreach(var process in Process.GetProcesses())try{if(process.MainModule?.FileName is {} path&&paths.Contains(Path.GetFullPath(path))){found.Add(process);continue;}process.Dispose();}catch{process.Dispose();}return found;
     }
+    internal static async Task<bool?> CloseForUpdate(string program, IReadOnlySet<string> paths,
+        CancellationToken ct, bool terminate = false, Func<string, bool>? confirm = null)
+    {
+        var running = await Task.Run(() => Find(paths), ct);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (running.Count == 0) return false;
+            if (running.Any(p => p.Id == Environment.ProcessId))
+                throw new IOException("请在 Gitstar 设置的「关于」页面更新当前正在运行的 Gitstar。");
+            if (confirm != null && !confirm(string.Join("、", running.Select(p => p.ProcessName)))) return null;
+            var wasRunning = running.Any(process => IsProgram(process, program));
+            await Task.WhenAll(running.Select(process => Stop(process, paths, terminate, ct)));
+            return wasRunning;
+        }
+        finally { foreach (var process in running) process.Dispose(); }
+    }
+
+    private static bool IsProgram(Process process, string program)
+    {
+        try { return program.Equals(process.MainModule?.FileName, StringComparison.OrdinalIgnoreCase); }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return false; }
+    }
+
+    internal static bool IsRunning(string program)
+    {
+        var running = Find(new HashSet<string>(StringComparer.OrdinalIgnoreCase) { program });
+        try { return running.Count > 0; }
+        finally { foreach (var process in running) process.Dispose(); }
+    }
     internal static async Task Stop(Process process,IReadOnlySet<string> paths,bool terminate,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();if(process.Id==Environment.ProcessId)throw new IOException("当前 Gitstar 不能在运行中替换自身，请使用安装包或退出后替换。");
@@ -19,7 +49,8 @@ internal static class PortableProcessControl
             if(process.HasExited)return;var started=process.StartTime;
             if(process.MainModule?.FileName is not {} path||!paths.Contains(Path.GetFullPath(path)))throw new IOException("运行中的程序位置已变化，未关闭其他程序。");
             var requested=process.CloseMainWindow();
-            if(requested){using var graceful=CancellationTokenSource.CreateLinkedTokenSource(ct);graceful.CancelAfter(GracefulCloseTimeout);try{await process.WaitForExitAsync(graceful.Token);}catch(OperationCanceledException)when(!ct.IsCancellationRequested){}}
+            // Windowless helper processes often exit only after the main window has closed.
+            if(requested || !terminate){using var graceful=CancellationTokenSource.CreateLinkedTokenSource(ct);graceful.CancelAfter(GracefulCloseTimeout);try{await process.WaitForExitAsync(graceful.Token);}catch(OperationCanceledException)when(!ct.IsCancellationRequested){}}
             ct.ThrowIfCancellationRequested();if(process.HasExited)return;
             if(!terminate)throw new IOException("软件仍在运行，请从窗口或托盘彻底退出后重试。");
             using var current=Process.GetProcessById(process.Id);

@@ -24,7 +24,7 @@ public partial class MainWindow
             var closed=false;form.Closed+=(_,_)=>closed=true;
             form.UpdateLayout();var visual=(FrameworkElement)form.Content;var bitmap=new RenderTargetBitmap((int)visual.ActualWidth,(int)visual.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(visual);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var output=File.Create(path))encoder.Save(output);
             var defaultNoBackup=backup.IsChecked==false;backup.IsChecked=retain;
-            var action=automatic?form.Buttons.Children.OfType<Button>().Single(button=>Equals(button.Content,"自动替换并启动")):replace;
+            var action=automatic?form.Buttons.Children.OfType<Button>().Single(button=>Equals(button.Content,"自动替换并恢复运行状态")):replace;
             var applying=((Func<Task>)action.Tag)();
             var waitingShown=false;
             if(automatic){

@@ -197,6 +197,7 @@
         <Button x:Name="BatchButton" Content="关注管理" Click="BatchManage_Click" />
         <Button x:Name="RemindersButton" Content="软件管理" Click="Reminders_Click" Visibility="Collapsed" />
         <Button x:Name="AddButton" Content="添加项目" Click="Add_Click" />
+        <Button x:Name="UpdateAllButton" Content="全部更新" Click="UpdateAll_Click" Visibility="Collapsed" ToolTip="更新当前筛选结果，可先取消勾选部分软件" />
         <Button Content="检查更新" Click="Refresh_Click" Margin="0" />
       </StackPanel>
     </Grid>

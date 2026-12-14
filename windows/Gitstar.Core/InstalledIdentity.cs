@@ -7,7 +7,7 @@ public record IdentityRepair(List<InstalledApp> Apps,int Migrated,int Merged);
 public static class InstalledIdentity
 {
     private static string Name(string text)=>new string(text.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
-    private static string PathKey(string value)
+    internal static string PathKey(string value)
     {
         if(string.IsNullOrWhiteSpace(value))return "";
         try{return Path.GetFullPath(Environment.ExpandEnvironmentVariables(value.Trim().Trim('"'))).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant();}

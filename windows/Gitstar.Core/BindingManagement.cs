@@ -17,7 +17,9 @@ public static class BindingManagement
                 case BindingAction.PauseWeek:binding.PauseUntil=now.AddDays(7);break;
                 case BindingAction.Stop:binding.Disabled=true;break;
                 case BindingAction.Restore:ReminderRules.Restore(settings,binding,app);break;
-                case BindingAction.Unlink:settings.Bindings.Remove(binding);ReminderRules.ClearNotifications(settings,binding.AppId,app);break;
+                case BindingAction.Unlink:
+                    SoftwareMatching.RememberUnlink(settings,binding,app);
+                    settings.Bindings.Remove(binding);ReminderRules.ClearNotifications(settings,binding.AppId,app);break;
                 default:throw new ArgumentOutOfRangeException(nameof(action));
             }
             changed++;

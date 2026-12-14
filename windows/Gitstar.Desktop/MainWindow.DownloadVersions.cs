@@ -6,7 +6,13 @@ namespace Gitstar.Desktop;
 
 public partial class MainWindow
 {
-    private sealed record PackageSelection(Release Release,List<Asset> Assets,string Root,bool Historical) { public Asset Asset=>Assets[0];public long? InstallAssetId {get;init;} }
+    private sealed record PackageSelection(Release Release,List<Asset> Assets,string Root,bool Historical)
+    {
+        public Asset Asset=>Assets[0];
+        public long? InstallAssetId { get; init; }
+        public bool Managed { get; init; }
+        public bool Backup { get; init; }
+    }
     private void RememberPackageSelection(Release release,DownloadPurpose purpose,IEnumerable<Asset> downloaded)
     {
         DownloadSelectionRules.Remember(settings,release,purpose,downloaded);Save();
@@ -16,7 +22,7 @@ public partial class MainWindow
     {
         var install=card.Update!=null;var purpose=DownloadSelectionRules.Purpose(install,card.Update?.App.Portable==true);
         var preference=DownloadSelectionRules.Find(settings,card.Repository,purpose,packages);
-        var f=new Form(this,card.Action,700,install?520:620);f.Label(card.Repository+(install?" · "+card.Release.Tag:""));
+        var f=new Form(this,card.Action,700,620);f.Label(card.Repository+(install?" · "+card.Release.Tag:""));
         var selectionLabel=new TextBlock{Text="当前选择",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,10,0),FontWeight=FontWeights.SemiBold};
         var selectionText=new TextBlock{Name="CurrentPackageSelection",Text="尚未选择文件",VerticalAlignment=VerticalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};NameScope.SetNameScope(f,new NameScope());f.RegisterName(selectionText.Name,selectionText);
         var selectionRow=new Grid();selectionRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});selectionRow.ColumnDefinitions.Add(new());selectionRow.Children.Add(selectionLabel);Grid.SetColumn(selectionText,1);selectionRow.Children.Add(selectionText);
@@ -40,7 +46,38 @@ public partial class MainWindow
         List<Release> ordered=[];List<Asset> assets=[];var filling=false;var fillingAssets=false;var loading=false;var nextPage=1;var hasMore=true;var chosenAssets=new Dictionary<long,HashSet<long>>();Button download=null!;
         CheckBox? installAfter=null;ComboBox? installFile=null;var installChoices=new List<Asset>();
         if(!install){installAfter=f.Check("下载后安装，并自动关联到本机软件管理");installAfter.Name="InstallAfterDownload";f.RegisterName(installAfter.Name,installAfter);installAfter.ToolTip="可选择一个 Windows EXE/MSI。安装后核对实际路径与版本；无法唯一识别时保留待确认入口。";installFile=f.Select("用于安装的文件（其他所选文件只保存）",[]);installFile.Name="InstallAfterDownloadFile";f.RegisterName(installFile.Name,installFile);var installLabel=(FrameworkElement)f.Fields.Children[f.Fields.Children.Count-2];f.Fields.Children.Remove(installAfter);f.Fields.Children.Remove(installLabel);f.Fields.Children.Remove(installFile);selectionBox.Child=null;var summary=new StackPanel();summary.Children.Add(selectionRow);installAfter.Margin=new Thickness(0,8,0,0);summary.Children.Add(installAfter);summary.Children.Add(installLabel);installFile.Margin=new Thickness(0,5,0,0);summary.Children.Add(installFile);selectionBox.Child=summary;installFile.Visibility=installLabel.Visibility=Visibility.Collapsed;installAfter.Checked+=(_,_)=>RefreshInstallChoice();installAfter.Unchecked+=(_,_)=>RefreshInstallChoice();}
-        f.Label(install?(card.Update!.App.Portable?"便携软件无需安装：优先选择便携 ZIP 或主程序 EXE。下载后提示替换原程序文件，保留配置与个人数据，不启动安装器。":"EXE/MSI：下载后询问是否打开安装器。ZIP：解压后提示替换程序文件，保留配置与个人数据。") :"可勾选多个文件，依次下载；默认仅保存。勾选“下载后安装”可指定一个 EXE/MSI，完成下载后打开安装器；历史版本安装包会保留。");
+        CheckBox? manage = null, backup = null;
+        if (install)
+        {
+            var portable = card.Update!.App.Portable;
+            manage = f.Check(portable ? "下载后自动替换便携软件" : "下载后托管安装", settings.ManageLocalUpdates);
+            if (portable) backup = f.Check("备份旧程序（默认不备份）");
+            var options = new WrapPanel();
+            foreach (var control in new[] { manage, backup }.OfType<CheckBox>())
+            {
+                f.Fields.Children.Remove(control);
+                control.Margin = new Thickness(0, 8, 16, 0);
+                options.Children.Add(control);
+            }
+            selectionBox.Child = null;
+            var summary = new StackPanel();
+            summary.Children.Add(selectionRow);
+            summary.Children.Add(options);
+            selectionBox.Child = summary;
+            manage.Checked += (_, _) => UpdateMode();
+            manage.Unchecked += (_, _) => UpdateMode();
+            f.Label(ManagedUpdateNotice + " 关闭自动处理或选择不支持的文件后，可从「下载待处理」继续。");
+        }
+        else f.Label("可勾选多个文件，依次下载；默认仅保存。勾选“下载后安装”可指定一个 EXE/MSI，完成下载后打开安装器；历史版本安装包会保留。");
+        void UpdateMode()
+        {
+            if (manage == null || download == null) return;
+            manage.IsEnabled = choices.SelectedIndex >= 0 && choices.SelectedIndex < assets.Count
+                && ManagedUpdateRules.Supported(assets[choices.SelectedIndex], card.Update!.App.Portable, System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
+            var enabled = manage.IsEnabled && manage.IsChecked == true;
+            if (backup != null) backup.IsEnabled = enabled;
+            download.Content = enabled ? (backup == null ? "下载并安装" : "下载并替换") : "开始下载";
+        }
         f.Label("优先选中本项目上次成功下载的文件类型；没有对应文件时按当前电脑推荐。可手动更改。");
         f.Action("选择目录",()=>{var dialog=new OpenFolderDialog{Title="选择安装包保存目录"};if(Directory.Exists(folder.Text))dialog.InitialDirectory=folder.Text;if(dialog.ShowDialog(f)==true)folder.Text=dialog.FolderName;return Task.CompletedTask;});
         void RefreshInstallChoice(){if(installAfter==null||installFile==null)return;var previous=(installFile.SelectedItem as string);installChoices=choices.SelectedItems.Cast<string>().Select(item=>assets[choices.Items.IndexOf(item)]).Where(NewInstallationRules.Installable).OrderByDescending(asset=>asset.Name.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)||asset.Name.Contains("setup",StringComparison.OrdinalIgnoreCase)||asset.Name.Contains("installer",StringComparison.OrdinalIgnoreCase)).ToList();installFile.ItemsSource=installChoices.Select(asset=>asset.Name).ToArray();installFile.SelectedIndex=Math.Max(0,installChoices.FindIndex(asset=>asset.Name==previous));installAfter.IsEnabled=installChoices.Count>0;if(installChoices.Count==0)installAfter.IsChecked=false;var enabled=installAfter.IsChecked==true;var visible=enabled&&installChoices.Count>1;installFile.Visibility=visible?Visibility.Visible:Visibility.Collapsed;if(installFile.Parent is Panel panel){var labelIndex=panel.Children.IndexOf(installFile)-1;if(labelIndex>=0)((FrameworkElement)panel.Children[labelIndex]).Visibility=visible?Visibility.Visible:Visibility.Collapsed;}if(download!=null)download.Content=install?"开始下载":enabled?$"下载并安装（{choices.SelectedItems.Count} 个文件）":$"下载所选文件（{choices.SelectedItems.Count}）";}
@@ -51,7 +88,12 @@ public partial class MainWindow
             {
                 var host = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture;
                 var pattern = card.Update?.Binding.AssetPattern ?? "";
-                if (card.Update is { App.Portable: false } update)
+                if (card.Update is { } target && settings.ManageLocalUpdates
+                    && ManagedUpdateRules.Recommend(target with {Release=current}, preference, host) is { } managed)
+                {
+                    selection = [managed.Id];
+                }
+                else if (card.Update is { App.Portable: false } update)
                 {
                     var installer = DownloadSelectionRules.SelectInstaller(current, update.Binding, preference, host);
                     selection = installer == null ? [] : [installer.Id];
@@ -73,11 +115,11 @@ public partial class MainWindow
             fillingAssets=false;choices.IsEnabled=assets.Count>0;download.IsEnabled=!loading&&choices.SelectedIndex>=0;
             if(!loading)note.Text=assets.Count==0?"此版本没有可下载的安装包，请选择其他版本。":$"{current.Tag} · {current.Channel} · {current.Published.ToLocalTime():yyyy-MM-dd HH:mm}";
             if(!loading&&assets.Count>0&&choices.SelectedIndex<0)note.Text="未识别出适合当前电脑的安装包，可展开列表手动选择其他文件保存。";
-            SelectionState();
+            SelectionState();UpdateMode();
         }
         string SizeText(Asset asset)=>(asset.SizeIsApproximate?"约 ":"")+$"{asset.Size/1048576.0:F1} MB";
         void SelectionState(){var selected=choices.SelectedItems.Cast<string>().Select(item=>assets[choices.Items.IndexOf(item)]).ToArray();selectionLabel.Text=selected.Length>1?$"当前选择（{selected.Length} 项）":"当前选择";selectionText.Text=selected.Length==0?"尚未选择文件":string.Join("；",selected.Select(asset=>asset.Name));selectionText.ToolTip=selected.Length==0?"尚未选择文件":string.Join("\n",selected.Select(asset=>$"{asset.Name} · {SizeText(asset)}"))+"\n点击查看全部所选文件。";download.IsEnabled=!loading&&selected.Length>0;download.Content=install?"开始下载":$"下载所选文件（{selected.Length}）";if(selectAll!=null){selectingAll=true;selectAll.IsChecked=selected.Length==0?false:selected.Length==choices.Items.Count?true:null;selectingAll=false;}RefreshInstallChoice();}
-        choices.SelectionChanged+=(_,_)=>{if(fillingAssets)return;chosenAssets[current.Id]=choices.SelectedItems.Cast<string>().Select(item=>assets[choices.Items.IndexOf(item)].Id).ToHashSet();SelectionState();};
+        choices.SelectionChanged+=(_,_)=>{if(fillingAssets)return;chosenAssets[current.Id]=choices.SelectedItems.Cast<string>().Select(item=>assets[choices.Items.IndexOf(item)].Id).ToHashSet();SelectionState();UpdateMode();};
         void Versions(long selected)
         {
             filling=true;ordered=DownloadVersionRules.Order(known,channel);version.ItemsSource=ordered.Select(release=>$"{release.Tag}  ·  {release.Channel}"+(release.Id==latest?.Id?"  ·  最新":"")).ToArray();version.SelectedIndex=ordered.FindIndex(release=>release.Id==selected);if(version.SelectedIndex<0&&ordered.Count>0)version.SelectedIndex=0;filling=false;
@@ -109,7 +151,12 @@ public partial class MainWindow
             if(install&&!Rules.IsWindowsInstallCandidate(asset)&&!(card.Update!.App.Portable&&PackagePreference.Select([asset],System.Runtime.InteropServices.RuntimeInformation.OSArchitecture,portable:true)!=null)){DialogMessage.Show(f,"此安装包与当前电脑不兼容，请选择 Windows 安装包。","Gitstar");return Task.CompletedTask;}
             if(selected.Any(item=>string.IsNullOrEmpty(item.Digest))&&DialogMessage.Show(f,"部分文件未提供 SHA-256 摘要，这些文件只能核对大小。仍要下载所选文件吗？","Gitstar",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return Task.CompletedTask;
             long? installId=null;if(installAfter?.IsChecked==true){if(installFile!.SelectedIndex<0||installFile.SelectedIndex>=installChoices.Count)throw new IOException("请选择用于安装的 Windows EXE/MSI 文件。");installId=installChoices[installFile.SelectedIndex].Id;}
-            settings.DownloadFolder=root;Save();f.Tag=new PackageSelection(current,selected,root,!install&&current.Id!=latest?.Id){InstallAssetId=installId};f.Close();return Task.CompletedTask;
+            settings.DownloadFolder=root;Save();f.Tag=new PackageSelection(current,selected,root,!install&&current.Id!=latest?.Id)
+            {
+                InstallAssetId = installId,
+                Managed = manage is { IsEnabled: true, IsChecked: true },
+                Backup = backup is { IsEnabled: true, IsChecked: true }
+            };f.Close();return Task.CompletedTask;
         },true);
         latest=install?current:null;Versions(current.Id);if(!install){download.IsEnabled=false;f.Loaded+=async(_,_)=>await Load(true);}
         else if(inspect!=null)f.Loaded+=(_,_)=>_=f.Dispatcher.BeginInvoke(()=>inspect(f,version,choices,more,download));

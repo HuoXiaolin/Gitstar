@@ -11,7 +11,8 @@ public partial class MainWindow
 
     private async void AutoBindingDialog(string? previewPath = null)
     {
-        if (quitting) return;
+        if (exit || quitting) return;
+        var account = CacheKey;
         if (previewPath == null)
         {
             if (discoveringSoftware) return;
@@ -20,7 +21,7 @@ public partial class MainWindow
             {
                 model.Status = "正在检测本机软件与用户程序位置…";
                 await ScanInstalledAsync();
-                if (quitting) return;
+                if (exit || quitting || account != CacheKey) return;
             }
             catch (Exception error)
             {
@@ -31,32 +32,50 @@ public partial class MainWindow
             finally { discoveringSoftware = false; }
         }
 
-        var account = CacheKey;
         var source = RepositorySearchSource();
-        var suggest = AppMatcher.Prepare(source);
-        var rows = installed.Where(app => !settings.Bindings.Any(binding => InstalledVersion.Find([app], binding.AppId) != null))
-            .Select(app =>
+        var matches = SoftwareMatching.Discover(settings, installed, source);
+        var added = SoftwareMatching.AddReliable(settings, matches);
+        if (added.Count > 0)
+        {
+            try { PersistBatchBindings(added); }
+            catch (Exception error)
             {
-                var candidates = suggest(app);
-                if (candidates.Count == 0)
-                {
-                    candidates = source.Where(repo => RepositoryLookup.IsProjectMention(repo, app.Name)).Take(8)
-                        .Select(repo => new AppMatch(repo.FullName, "简介包含软件名，请确认", false)).ToList();
-                }
-                var first = candidates.FirstOrDefault();
-                return new MatchRow
-                {
-                    App = app,
-                    Choices = candidates.Select(candidate => candidate.Repository).ToArray(),
-                    Repository = first?.Repository ?? "",
-                    Selected = candidates.Count == 1 && first!.Reliable,
-                    Reason = first?.Reason ?? "待匹配"
-                };
+                model.Status = "自动关联保存失败，" + error.Message;
+                DialogMessage.Show(this, model.Status, "Gitstar");
+                return;
+            }
+            if (previewPath == null) ApplicationExit.Observe(CheckBatchBindings(added, account, automatic: true));
+        }
+        else model.Status = "本机软件检测完成。";
+
+        var rows = matches.Where(match => !added.Any(binding => binding.AppId == match.App.Id))
+            .Select(match => new MatchRow
+            {
+                App = match.App,
+                Choices = match.Candidates.Select(candidate => candidate.Repository).ToArray(),
+                Repository = match.First?.Repository ?? "",
+                Selected = match.Preselected,
+                Reason = match.First is { Reliable: true } && !match.Preselected ? "请手动确认" : match.First?.Reason ?? "待匹配"
             }).OrderByDescending(row => row.Selected).ThenBy(row => row.Repository.Length == 0)
             .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToList();
 
         var form = new Form(this, "自动匹配 / 批量关联", 1030, 700);
-        var searchStatus = ProjectText("勾选软件后可批量搜索 GitHub，也可粘贴仓库地址。确认后先保存关联，再检查版本。", 12, true);
+        if (added.Count > 0)
+        {
+            var details = form.Advanced($"已自动关联 {added.Count} 项，查看明细");
+            form.Into(details, () => {
+                foreach (var binding in added)
+                {
+                    var location = binding.ExecutablePath.Length > 0 ? binding.ExecutablePath : binding.AppLocation;
+                    var suffix = location.Length > 0 ? "  ·  " + location : "";
+                    form.Label($"{binding.AppName}  →  {binding.Repository}{suffix}");
+                }
+                form.Label("可在「软件管理」中修改或解除关联。");
+            });
+        }
+        var searchStatus = ProjectText(settings.AutoBindMatchedSoftware
+            ? "其余软件请确认仓库后关联。勾选后可批量搜索 GitHub。自动关联可在「设置 → 检查与消息」关闭。"
+            : "自动关联已关闭。勾选软件后可批量搜索 GitHub，也可粘贴仓库地址。点击「关联所选」保存。", 12, true);
         searchStatus.Margin = new Thickness(0, 5, 0, 9);
         searchStatus.TextWrapping = TextWrapping.Wrap;
         System.Windows.Automation.AutomationProperties.SetLiveSetting(searchStatus, System.Windows.Automation.AutomationLiveSetting.Polite);
@@ -299,26 +318,27 @@ public partial class MainWindow
     private async Task ApplyBatchBindings(IReadOnlyList<MatchRow> selected, string account)
     {
         if (quitting || exit || account != CacheKey) return;
-        var saved = new List<SoftwareBinding>();
-        foreach (var row in selected)
-        {
-            if (settings.Bindings.Any(binding => InstalledVersion.Find([row.App], binding.AppId) != null)) continue;
-            var address = RepositoryLookup.Address(row.Repository);
-            if (address.Length == 0) continue;
-            var binding = new SoftwareBinding { AppId = row.App.Id, Repository = address };
-            InstalledIdentity.Remember(binding, row.App);
-            settings.Bindings.Add(binding);
-            saved.Add(binding);
-        }
+        var saved = SoftwareMatching.Add(settings, selected.Select(row => (row.App, row.Repository)));
         if (saved.Count == 0)
         {
             model.Status = "所选软件已有本机关联。";
             return;
         }
-        Save();
+        PersistBatchBindings(saved);
+        await CheckBatchBindings(saved, account, automatic: false);
+    }
+
+    private void PersistBatchBindings(List<SoftwareBinding> saved)
+    {
+        try { store.Set("settings", settings); }
+        catch { settings.Bindings.RemoveAll(saved.Contains); throw; }
+        if (installedFresh) SaveInstalledSnapshot();
         PlanUpdates();
         Display();
+    }
 
+    private async Task CheckBatchBindings(List<SoftwareBinding> saved, string account, bool automatic)
+    {
         var client = api;
         var guest = client.Token.Length == 0;
         var names = saved.Select(binding => binding.Repository).Distinct(StringComparer.OrdinalIgnoreCase)
@@ -328,10 +348,11 @@ public partial class MainWindow
             model.Status = $"已保存 {saved.Count} 项关联。请从关注历史恢复相应仓库后检查更新。";
             return;
         }
-        var savedStatus = $"已保存 {saved.Count} 项关联";
+        var savedStatus = automatic ? $"已自动关联 {saved.Count} 项" : $"已保存 {saved.Count} 项关联";
         model.Status = savedStatus + " · 等待检查版本";
         await Execute("关联", $"{savedStatus}，检查版本", async ct =>
         {
+            if (exit || quitting || account != CacheKey || client != api) return;
             var operation = currentOperation.Value!;
             operation.Results.Add("成功：" + savedStatus);
             var rules = settings.Bindings.Select(binding => binding.Snapshot()).ToArray();
@@ -382,6 +403,6 @@ public partial class MainWindow
                 + (publicCount > 0 ? $" · {publicCount} 个仓库的版本来自公开发布页" : "")
                 + (limit != null ? $" · {pending} 个仓库待补查。{limit.Message}" : "")
                 + (failures.Count > 0 ? $" · {failures.Count} 个仓库暂未核对，可点「检查更新」。" + string.Join("；", failures.Take(2)) : "");
-        });
+        }, background: automatic);
     }
 }

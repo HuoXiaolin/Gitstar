@@ -10,6 +10,7 @@ public partial class MainWindow
     private readonly HashSet<string> selectedPendingInstallations=[];
     private CheckBox? pendingSelectAll;
     private Button? pendingDeleteSelected;
+    private Button? pendingUpdateSelected;
     private Func<bool>? pendingDeleteSmokeConfirm;
     private bool updatingPendingSelection;
     private Form GetDownloadDecisionForm()
@@ -23,6 +24,9 @@ public partial class MainWindow
         pendingDeleteSelected=form.Action("删除所选",()=>{DeleteSelectedPendingInstallations();return Task.CompletedTask;});pendingDeleteSelected.Name="PendingDeleteSelected";pendingDeleteSelected.SetResourceReference(Control.ForegroundProperty,"DangerInk");
         var check=form.Action("重新检测本机",async()=>{await Execute("检测","核对待安装包",async ct=>{if(pendingInstallations.Any(item=>item.NewInstall!=null))await ScanNewInstallationInventory(PackagesKey,ct);else await ScanMatchedAsync(ct,afterChange:true);ct.ThrowIfCancellationRequested();PlanUpdates();Display();});});check.Name="PendingInstallCheck";
         form.Action("关闭列表",()=>{form.Close();return Task.CompletedTask;});
+        pendingUpdateSelected=form.Action("全部更新",RunPendingSelection,true);
+        pendingUpdateSelected.ToolTip="托管更新已关联的软件。未勾选时可在下一步选择范围。";
+        form.Closed+=(_,_)=>pendingUpdateSelected=null;
         form.Closed+=(_,_)=>{if(ReferenceEquals(downloadDecisions,form))downloadDecisions=null;pendingInstallationRows.Clear();selectedPendingInstallations.Clear();pendingSelectAll=null;pendingDeleteSelected=null;UpdatePendingDownloadBadge();};
         RefreshPendingInstallationRows();return form;
     }
@@ -53,7 +57,7 @@ public partial class MainWindow
                 var folder=new Button{Content="打开文件夹",MinHeight=32,Padding=new Thickness(10,5,10,5),Margin=new Thickness(8,3,0,3)};folder.SetResourceReference(StyleProperty,"TertiaryButton");actions.Children.Add(folder);
                 folder.Click+=(_,_)=>{var entry=pendingInstallations.FirstOrDefault(item=>item.Id==id);if(entry!=null&&Directory.Exists(entry.Package.Root))WindowsServices.Open(entry.Package.Root);};
                 var install=new Button{MinHeight=32,Padding=new Thickness(10,5,10,5),Margin=new Thickness(8,3,0,3)};install.SetResourceReference(Control.ForegroundProperty,"AccentInk");install.SetResourceReference(Control.BorderBrushProperty,"Accent");actions.Children.Add(install);
-                install.Click+=async(_,_)=>{var entry=pendingInstallations.FirstOrDefault(item=>item.Id==id);if(entry!=null)await ContinuePendingInstallation(entry);};
+                install.Click+=async(_,_)=>{var entry=pendingInstallations.FirstOrDefault(item=>item.Id==id);if(entry!=null)await RequestPendingUpdate(entry);};
                 var more=new Button{Content="更多",Margin=new Thickness(8,3,0,3),Padding=new Thickness(10,5,10,5),MinHeight=32};more.SetResourceReference(StyleProperty,"TertiaryButton");actions.Children.Add(more);var menu=new ContextMenu();var retry=new MenuItem{Header="重新打开安装器"};var manual=new MenuItem{Header="手动关联软件"};menu.Items.Add(retry);menu.Items.Add(manual);more.ContextMenu=menu;more.Click+=(_,_)=>{menu.PlacementTarget=more;menu.IsOpen=true;};retry.Click+=async(_,_)=>{var entry=pendingInstallations.FirstOrDefault(item=>item.Id==id);if(entry!=null)await ContinueNewInstallation(entry,true);};manual.Click+=async(_,_)=>{var entry=pendingInstallations.FirstOrDefault(item=>item.Id==id);if(entry==null)return;BindingDialog(defaultRepository:entry.Package.Repository);await Execute("检测","核对安装关联",async ct=>{await ScanNewInstallationInventory(PackagesKey,ct);});};
                 void Arrange(){var narrow=form.ActualWidth>0&&form.ActualWidth<680;Grid.SetColumnSpan(selection,narrow?2:1);details.Margin=new Thickness(0,0,narrow?0:16,0);Grid.SetRow(actions,narrow?1:0);Grid.SetColumn(actions,narrow?0:1);Grid.SetColumnSpan(actions,narrow?2:1);actions.Margin=new Thickness(0,narrow?8:0,0,0);}
                 form.SizeChanged+=(_,_)=>Arrange();Arrange();
@@ -64,6 +68,8 @@ public partial class MainWindow
             var linked=PendingCard(pending)!=null;var busy=pendingInstallationBusy.Contains(id);
             row.Status.Text=pendingInstallationMessages.GetValueOrDefault(id)??(pending.NewInstall!=null?"下载来源已记录；安装后将自动检测并关联本机软件。":linked?"安装包已保存，可继续安装；关闭列表或重启软件后仍会保留。":"原软件关联或安装位置已变化，请先核对匹配。");
             row.Install.Content=busy?"处理中…":pending.NewInstall is {} fresh?fresh.Started?"核对安装":"打开安装器":!linked?"核对关联":unavailablePendingPackages.Contains(id)?"重新下载":pending.App.Portable||pending.Package.Path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)?"处理替换":"打开安装器";
+            if (!busy && linked && settings.ManageLocalUpdates && !unavailablePendingPackages.Contains(id) && SupportsManagedPackage(pending))
+                row.Install.Content="托管更新";
             row.More.Visibility=pending.NewInstall!=null?Visibility.Visible:Visibility.Collapsed;row.More.IsEnabled=!busy;
             row.Install.IsEnabled=!busy;
             row.Selection.IsEnabled=!busy;if(busy)selectedPendingInstallations.Remove(id);
@@ -82,6 +88,15 @@ public partial class MainWindow
             var selectable=pendingInstallationRows.Where(row=>row.Value.Selection.IsEnabled).Select(row=>row.Key).ToArray();
             if(pendingSelectAll!=null){pendingSelectAll.Visibility=pendingInstallationRows.Count>0?Visibility.Visible:Visibility.Collapsed;pendingSelectAll.IsEnabled=selectable.Length>0;pendingSelectAll.IsChecked=selectedPendingInstallations.Count==0?false:selectable.All(selectedPendingInstallations.Contains)?true:null;}
             if(pendingDeleteSelected!=null){pendingDeleteSelected.Visibility=pendingInstallationRows.Count>0?Visibility.Visible:Visibility.Collapsed;pendingDeleteSelected.Content=selectedPendingInstallations.Count>0?$"删除所选（{selectedPendingInstallations.Count}）":"删除所选";pendingDeleteSelected.IsEnabled=selectedPendingInstallations.Count>0;}
+            if(pendingUpdateSelected!=null)
+            {
+                var chosen=selectedPendingInstallations.Count>0;
+                var eligible=pendingInstallations.Where(item=>item.NewInstall==null && PendingCard(item)!=null).ToArray();
+                pendingUpdateSelected.Visibility=eligible.Length>0?Visibility.Visible:Visibility.Collapsed;
+                pendingUpdateSelected.Content=chosen?"更新所选":"全部更新";
+                pendingUpdateSelected.IsEnabled=!taskCoordinator.Uses("managed-batch") && eligible.Any(item=>
+                    !pendingInstallationBusy.Contains(item.Id)&&(!chosen||selectedPendingInstallations.Contains(item.Id)));
+            }
         }finally{updatingPendingSelection=false;}
     }
     private void DeleteSelectedPendingInstallations()

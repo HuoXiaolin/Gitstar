@@ -56,5 +56,64 @@ static class WorkspaceChecks
         var preserved=await SourceRootCopy.CopyAndInitialize(source,Path.Combine(root,"preserved-history"),"owner/fork","main",true,null,CancellationToken.None,async(stage,ct)=>{await git.Run(root,ct,"clone","--",remote,stage);await git.Run(stage,ct,"remote","set-url","origin","https://github.com/owner/fork.git");});
         check(preserved.Commit==oldCommit&&File.ReadAllText(Path.Combine(preserved.Folder,"中文源码.cs"))=="// source kept intact"&&File.ReadAllText(Path.Combine(preserved.Folder,"keep-remote.txt"))=="remote extra","new root can preserve remote history while overlaying selected source files");
         var allFiles=await SourceRootCopy.CopyAndInitialize(source,Path.Combine(root,"all-source-files"),"owner/fork","main",false,null,CancellationToken.None);check(File.Exists(Path.Combine(allFiles.Folder,"bin","generated.dll")),"generated-folder exclusions can be disabled explicitly");
+        await CheckOwnershipRepair(check,root);
+    }
+
+    private static async Task CheckOwnershipRepair(Action<bool,string> check,string root)
+    {
+        var fixture=Directory.CreateDirectory(Path.Combine(root,"git-ownership")).FullName;
+        var repository=Path.Combine(fixture,"源码 Project's files");
+        var separate=Path.Combine(fixture,"unrelated");
+        var previousTrust=Path.Combine(fixture,"already-trusted").Replace('\\','/');
+        var globalConfig=Path.Combine(fixture,"git-config");
+        string[] variables=["GIT_CONFIG_GLOBAL","GIT_CONFIG_NOSYSTEM","GIT_TEST_ASSUME_DIFFERENT_OWNER"];
+        var saved=variables.ToDictionary(name=>name,name=>Environment.GetEnvironmentVariable(name));
+        try
+        {
+            Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL",globalConfig);
+            Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM","1");
+            Environment.SetEnvironmentVariable("GIT_TEST_ASSUME_DIFFERENT_OWNER",null);
+            var git=new GitWorkspace("");
+            var ct=CancellationToken.None;
+            await git.Initialize(repository,"owner/selected","main",ct);
+            await git.Initialize(separate,"owner/other","main",ct);
+            await git.Run(fixture,ct,"config","--global","--add","safe.directory",previousTrust);
+            var repoConfig=Path.Combine(repository,".git","config");
+            var originalRepositoryConfig=File.ReadAllBytes(repoConfig);
+            var child=Directory.CreateDirectory(Path.Combine(repository,"src")).FullName;
+
+            Environment.SetEnvironmentVariable("GIT_TEST_ASSUME_DIFFERENT_OWNER","1");
+            async Task<GitOwnershipException?> OwnershipError(string folder)
+            {
+                try { await git.Diagnose(folder,ct);return null; }
+                catch(GitOwnershipException error) { return error; }
+            }
+            var blocked=await OwnershipError(child);
+            check(blocked?.RepositoryRoot==repository,"a real Git ownership rejection identifies the selected worktree root from a child path");
+            if(blocked==null)throw new IOException("Git fixture did not report a repository ownership error.");
+            var before=await git.Run(fixture,ct,"config","--global","--get-all","safe.directory");
+            check(before==previousTrust,"detecting an ownership problem does not grant trust without approval");
+
+            var unrelatedError="fatal: detected dubious ownership in repository at '"+separate.Replace('\\','/')+"'";
+            var wildcardError="fatal: detected dubious ownership in repository at '"+fixture.Replace('\\','/')+"/*'";
+            check(GitWorkspace.IdentifyOwnershipError(child,unrelatedError)==null&&
+                GitWorkspace.IdentifyOwnershipError(child,wildcardError)==null&&
+                GitWorkspace.IdentifyOwnershipError(child,"fatal: permission denied")==null,
+                "unrelated paths, wildcard values and ordinary permission errors do not offer trust repair");
+
+            await Task.WhenAll(git.TrustRepository(blocked,ct),git.TrustRepository(blocked,ct));
+            var after=await git.Run(fixture,ct,"config","--global","--get-all","safe.directory");
+            check(after.Split('\n').Select(value=>value.TrimEnd('\r')).SequenceEqual([previousTrust,repository.Replace('\\','/')]),
+                "confirmed repair writes one exact user-level safe.directory value and preserves existing trust");
+            var repaired=await git.Diagnose(child,ct);
+            check(repaired.Root==repository&&repaired.Remote=="https://github.com/owner/selected.git"&&
+                File.ReadAllBytes(repoConfig).SequenceEqual(originalRepositoryConfig),
+                "retry reads the same project and leaves its repository configuration unchanged");
+            check((await OwnershipError(separate))?.RepositoryRoot==separate,"another repository remains subject to Git ownership checks");
+        }
+        finally
+        {
+            foreach(var variable in saved)Environment.SetEnvironmentVariable(variable.Key,variable.Value);
+        }
     }
 }

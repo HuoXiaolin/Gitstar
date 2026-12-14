@@ -246,6 +246,7 @@ public partial class MainWindow : Window
         SortFilter.Visibility=localPage?Visibility.Collapsed:Visibility.Visible;
         BulkDownloadButton.Visibility=localPage?Visibility.Collapsed:Visibility.Visible;
         RemindersButton.Visibility=localPage?Visibility.Visible:Visibility.Collapsed;
+        UpdateAllButton.Visibility=localPage?Visibility.Visible:Visibility.Collapsed;
         var search=Search.Text.Trim();var channel=ChannelFilter.SelectedIndex;
         var selectedGroup=(GroupSidebar.SelectedItem as GroupEntry)?.Id??"all";var allGroups=groups.Concat(settings.LocalGroups).ToList();
         var metadata=repositories.ToDictionary(r=>r.FullName,r=>r.Metadata,StringComparer.OrdinalIgnoreCase);
@@ -264,12 +265,13 @@ public partial class MainWindow : Window
         var selected=model.Cards.Where(c=>c.IsSelected).Select(c=>(c.Repository,c.Release.Id)).Concat(backgroundSelections).ToHashSet();
         var desired=Card.Order(cards).ToList();foreach(var card in desired){card.Transfer=card.Update is {} update?TransferFor(update):TransferFor(card.Release,false);card.IsSpecial=SpecialFollows.Contains(settings,card.Repository);card.IsSelected=model.SelectionMode&&selected.Contains((card.Repository,card.Release.Id));}Card.Reconcile(model.Cards,desired);
         backgroundSelections.Clear();
+        UpdateAllButton.IsEnabled=localPage && model.Cards.Count>0 && !taskCoordinator.Uses("managed-batch");
         var now=DateTimeOffset.UtcNow;
         model.CountCaption=localPage?"本机待更新软件":"最近 7 天更新";
         model.Count=localPage?$"{model.Cards.Count} 个可更新":$"{Rules.RecentProjectCount(model.Cards.Select(c=>c.Release),now)} 个项目";
         CountPanel.Background=(Brush)Resources["AccentSoft"];
         model.Empty=localPage?"没有已确认的软件更新":"还没有匹配的版本";
-        model.Hint=localPage?$"已检测 {installed.Count} 个软件，已关联 {settings.Bindings.Count} 个。点击「自动匹配 / 批量关联」集中确认软件仓库；未匹配项仍可手动管理。":"登录 GitHub 同步收藏，或添加仓库；也可调整左侧分组、搜索和版本通道。";
+        model.Hint=localPage?$"已检测 {installed.Count} 个软件，已关联 {settings.Bindings.Count} 个。点击「自动匹配 / 批量关联」"+(settings.AutoBindMatchedSoftware?"自动添加可靠匹配，其余可手动确认。":"选择软件并确认仓库。"):"登录 GitHub 同步收藏，或添加仓库；也可调整左侧分组、搜索和版本通道。";
         if(!localPage&&selectedGroup==SpecialFollows.GroupId){model.Empty="特别关注中没有匹配的项目";model.Hint="点击项目卡片右上角的心形加入特别关注，也可调整搜索和版本通道。";}
         EmptyPanel.Visibility=model.Cards.Count==0?Visibility.Visible:Visibility.Collapsed;
     }
@@ -288,14 +290,25 @@ public partial class MainWindow : Window
         using var run=taskCoordinator.Start(op.Id,resources??["cache"]);if(transfer!=null)taskTransfers[op.Id]=transfer;SaveOperations();
         var parentCancellation=parentToken.Register(()=>{if(parentStopReason?.Invoke()=="取消")taskCoordinator.Cancel(op.Id);else taskCoordinator.Pause(op.Id);});
         var previous=currentOperation.Value;currentOperation.Value=op;var started=false;
+        GitOwnershipException? blockedRepository=null;
         if(kind=="检查"){refreshing=true;if(background)automaticCheckId=op.Id;}
         try {await run.WaitAsync();started=true;UseTask(kind,background);op.State="执行中";SaveOperations();var runningStatus=kind+" · "+description+" · 正在处理…";model.Status=runningStatus;await work(run.Token);op.State=op.Results.Any(r=>r.StartsWith("待处理"))?(op.Results.Any(r=>r.StartsWith("成功"))?"部分完成，请核实待处理项":"未完成，请核实待处理项"):"完成";if(model.Status==runningStatus)model.Status=description+" · "+op.State;}        catch(OperationCanceledException){
             var remote=kind is "自动发布" or "发布" or "发布包管理" or "项目删除" or "源码上传" or "Star管理" or "分组管理" or "批量管理" or "项目管理";
             op.State=!started?"已"+run.StopReason+"等待":remote?"已"+run.StopReason+" · 远程结果待核实":run.StopReason=="取消"?"已取消":kind=="下载"?"已暂停（下载重试会重新开始）":"已暂停";
             model.Status=description+" · "+op.State;
-        }        catch(Exception e){op.State=kind is "自动发布" or "发布" or "发布包管理" or "项目删除" or "源码上传" or "Star管理" or "分组管理" or "批量管理" or "项目管理"?"结果待核实："+e.Message:"失败："+e.Message;model.Status=e.Message;if(!background&&!quitting)DialogMessage.Show(this,e.Message,"操作未完成",MessageBoxButton.OK,MessageBoxImage.Warning);}
+        }        catch(Exception e){
+            op.State=kind is "自动发布" or "发布" or "发布包管理" or "项目删除" or "源码上传" or "Star管理" or "分组管理" or "批量管理" or "项目管理"?"结果待核实："+e.Message:"失败："+e.Message;
+            model.Status=e.Message;
+            if(!background&&!quitting)
+            {
+                if(e is GitOwnershipException error)blockedRepository=error;
+                else DialogMessage.Show(this,e.Message,"操作未完成",MessageBoxButton.OK,MessageBoxImage.Warning);
+            }
+        }
         finally{if(!ApplicationExit.IsSessionEnding){if(started && (kind is "Star管理" or "分组管理" or "批量管理" or "项目管理")){Save();SaveCache();RebuildGroups();PlanUpdates();Display();}op.Updated=DateTimeOffset.Now;SaveOperations();}taskTransfers.Remove(op.Id);currentOperation.Value=previous;if(kind=="检查"){refreshing=false;if(automaticCheckId==op.Id){automaticCheckId=null;if(run.Token.IsCancellationRequested)lastAttempt=null;}}if(ApplicationExit.IsSessionEnding)parentCancellation.Unregister();else parentCancellation.Dispose();run.Dispose();if(settings.KeepLatestPackages && !quitting && !exit)_=Dispatcher.BeginInvoke(async()=>await CleanupOldPackages());}
         QueueBackgroundMemoryReclaim();
+        if(blockedRepository!=null&&!quitting&&GitOwnershipDialog(this,new GitWorkspace(""),blockedRepository,scanLifetime.Token))
+            model.Status="Git 已能读取仓库。可重新执行“"+kind+"”。";
     }
     private void Login_Click(object sender,RoutedEventArgs e)
     {
@@ -355,18 +368,40 @@ public partial class MainWindow : Window
         if((sender as Button)?.Tag is not Card card)return;
         await DownloadCard(card);
     }
-    private async Task DownloadCard(Card card,bool bypassPending=false)
+    private async Task DownloadCard(Card card,bool bypassPending=false,PackageSelection? prepared=null,CancellationToken batchToken=default)
     {
         if(card.Update?.PublicPageOnly==true){WindowsServices.Open(card.Release.Url);return;}
         if(card.Transfer.Active)return;
-        if(quitting)return;
+        if(quitting||exit)return;
+        var downloadAccount=PackagesKey;
+        var batch=prepared!=null;
         if(card.Update!=null && !installedFresh){await ScanMatchedAsync();PlanUpdates();Display();if(!updates.Any(u=>u.App.Id==card.Update.App.Id && u.Release.Id==card.Release.Id)){model.Status="已复检当前版本，此软件已不需要该更新。";return;}}
-        if(card.Transfer.NeedsDetection){await ScanMatchedAsync();PlanUpdates();card.Transfer.Finish("");Display();model.Status="已重新检测实际版本；未完成的更新仍保留在列表。";return;}
-        if(!bypassPending&&card.Update!=null&&pendingInstallations.Any(item=>PackageRules.SameRelease(item.Package,card.Release)&&PendingInstallationRules.CurrentBinding(item,settings.Bindings,installed)?.AppId==card.Update.App.Id)){OpenDownloadDecisionList();return;}
-        var selection=await ChoosePackage(card);if(selection==null)return;var release=selection.Release;var install=card.Update!=null;
-        if(!ConfirmDownloadSettings(selection.Root,selection.Historical))return;
+        if(!batch && card.Transfer.NeedsDetection){await ScanMatchedAsync();PlanUpdates();card.Transfer.Finish("");Display();model.Status="已重新检测实际版本，未完成的更新仍保留在列表。";return;}
+        if(!batch && !bypassPending && card.Update!=null && PendingForUpdate(card) is {} existing)
+        {
+            if(settings.ManageLocalUpdates && !unavailablePendingPackages.Contains(existing.Id))
+                await RequestPendingUpdate(existing);
+            else OpenDownloadDecisionList();
+            return;
+        }
+        var selection=prepared??await ChoosePackage(card);if(selection==null)return;var release=selection.Release;var install=card.Update!=null;
+        if(!batch&&!ConfirmDownloadSettings(selection.Root,selection.Historical))return;
+        if(downloadAccount!=PackagesKey||exit||quitting||batchToken.IsCancellationRequested)return;
+        PendingInstallation? managedInstallation=null;
+        void ReadyForInstallation(string path)
+        {
+            if (selection.Managed && (!updates.Any(current => TransferFor(current) == card.Transfer
+                && current.Release.Tag == release.Tag && current.Release.Assets.Contains(selection.Asset))
+                || TransferFor(card.Update!) != card.Transfer))
+                throw new IOException("关联或最新版本已变化，已保存安装包，请重新检查更新。");
+            var item = AddPendingInstallation(card,release,path);
+            unavailablePendingPackages.Remove(item.Id);
+            pendingInstallationMessages.Remove(item.Id);
+            if (selection.Managed) managedInstallation = item;
+            else { model.Status="安装包已保存，可从下载待处理列表继续安装。";OpenDownloadDecisionList(); }
+        }
         var purpose=DownloadSelectionRules.Purpose(install,card.Update?.App.Portable==true);var downloadedAssets=new List<Asset>();
-        var stopDownloads=false;var savedCount=0;PendingInstallation? newInstallation=null;var downloadAccount=PackagesKey;foreach(var asset in selection.Assets){
+        var stopDownloads=false;var savedCount=0;PendingInstallation? newInstallation=null;foreach(var asset in selection.Assets){
         Operation? fileOperation=null;var downloadTarget=PackageTarget(release,asset,selection.Root);card.Transfer.Stage("等待下载任务");
         await Execute("下载",card.Repository+" · "+asset.Name,async ct=>{
             if(downloadAccount!=PackagesKey)throw new OperationCanceledException("账号已变化，已停止本次下载处理。");
@@ -383,7 +418,7 @@ public partial class MainWindow : Window
                         state.Finish("安装包已就绪");
                         return;
                     }
-                    if(install&&!bypassPending){AddPendingInstallation(card,release,downloadTarget);OpenDownloadDecisionList();return;}
+                    if(install&&(!bypassPending||selection.Managed)){ReadyForInstallation(downloadTarget);return;}
                     state.Stage("处理同版本安装包");var decision=settings.SameVersionDownload;
                     if(decision==0)decision=await ConfirmDownloadAction(card.Repository+" · "+release.Tag,downloadTarget,"同版本文件已存在，新文件校验成功后才会替换。","重新下载","跳过",ct)?1:2;
                     if(decision==2){state.Finish("已跳过下载");state.Detail=downloadTarget;operation.Results.Add("已存在同版本安装包，跳过下载和安装。");model.Status="已跳过同版本安装包："+asset.Name;return;}replaceSame=true;
@@ -405,13 +440,16 @@ public partial class MainWindow : Window
                 }
                 if(path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)){state.Stage("检测安装包架构");var platform=await Task.Run(()=>InstallerCompatibility.InspectExe(path,Environment.Is64BitOperatingSystem),ct);if(!platform.Compatible){state.Finish("安装包架构不兼容");state.Detail=platform.Name+" 与当前 Windows 不兼容；安装包已保存，未启动安装器。";throw new IOException(state.Detail);}state.Detail=platform.Name+" · 与当前 Windows 兼容";}
                 if(path.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)){state.Stage("检测安装包架构");var platform=await Task.Run(()=>WindowsServices.MsiPlatform(path),ct);if(!Rules.IsCompatibleMsiTemplate(platform,Environment.Is64BitOperatingSystem)){state.Finish("安装包架构不兼容");state.Detail="MSI 平台："+platform+"；安装包已保存，未启动安装器。";throw new IOException(state.Detail);}}
-                AddPendingInstallation(card,release,path);model.Status="安装包已保存，可从下载待处理列表继续安装。";OpenDownloadDecisionList();
+                ReadyForInstallation(path);
             }catch(OperationCanceledException){stopDownloads=true;if(!state.NeedsDetection){state.Finish("重新下载");state.Detail="下载已停止，后续文件不再下载。已保存文件保留。";}throw;}
             catch(Exception ex){stopDownloads=true;if(state.Label!="安装包架构不兼容")state.Finish("重试下载");state.Detail=ex.Message;throw;}
-        },resources:new[]{"file:"+downloadTarget}.Concat(install?new[]{"app:"+card.Update!.App.Id}:Array.Empty<string>()).ToArray(),transfer:card.Transfer);
+        },background:batch,resources:new[]{"file:"+downloadTarget}.Concat(install?new[]{"app:"+card.Update!.App.Id}:Array.Empty<string>()).ToArray(),transfer:card.Transfer,parentToken:batchToken);
         if(card.Transfer.Active)card.Transfer.Finish("重新下载");
         if(fileOperation==null||fileOperation.State!="完成")stopDownloads=true;if(stopDownloads||quitting)break;
         }
+        // The download task must release the application and file locks before installation.
+        if(managedInstallation!=null&&!stopDownloads&&downloadAccount==PackagesKey&&!batchToken.IsCancellationRequested)
+            await ContinuePendingInstallation(managedInstallation,selection.Backup,batchToken);
         if(!install&&selection.Assets.Count>1)model.Status=$"所选 {selection.Assets.Count} 个文件，已保存 {savedCount} 个。"+(stopDownloads?"后续下载已停止。":"可在任务记录查看各文件结果。");
         if(newInstallation!=null&&downloadAccount==PackagesKey&&!quitting&&!exit){if(!stopDownloads){if(newInstallation.NewInstall!=null)await ContinueNewInstallation(newInstallation,true);else await ContinuePendingInstallation(newInstallation);}else OpenDownloadDecisionList();}
     }
@@ -440,11 +478,16 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private async Task ObserveInstaller(Process process, Card card, string account, CancellationToken ct, PendingInstallation item)
+    private async Task RunBoundInstaller(Card card, string account, CancellationToken ct, PendingInstallation item, string? runningProgram=null)
     {
         var state=card.Transfer;
+        ct.ThrowIfCancellationRequested();
+        using var process = smokeMode ? null : Process.Start(BoundInstallerStart(item.Package.Path, runningProgram != null))
+            ?? throw new IOException("无法跟踪安装器，请安装后重新核对版本。");
+        state.Stage("安装器运行中");
         try{
-            await process.WaitForExitAsync(ct);
+            if(smokeMode)await (newInstallLaunchSmoke??throw new IOException("Missing isolated installer fixture"))(item.Package.Path,ct);
+            else await process!.WaitForExitAsync(ct);
             if (settings.Account != account || exit || quitting) return;
             var verified = await RecheckInstaller(item, account, state, ct);
             if (settings.Account != account || exit || quitting) return;
@@ -454,7 +497,9 @@ public partial class MainWindow : Window
                 state.Detail = "检测到已安装版本：" + verified.Version;
                 model.Status = card.Title + " 已核对安装版本 " + verified.Version;
                 Display();
-                await CleanupInstalledPackages(item.Package.Path);
+                if (runningProgram is {Length: > 0}) await ReopenUpdatedProgram(runningProgram, verified.ExecutablePath, ct);
+                if (process == null || process.ExitCode == 0)
+                    await CleanupInstalledPackages(item.Package.Path, prompt:runningProgram==null);
             }
             else if (pendingInstallations.Any(entry => entry.Id == item.Id))
             {
@@ -467,8 +512,7 @@ public partial class MainWindow : Window
                 Display();
             }
             else state.Finish("");
-        }catch(OperationCanceledException){state.Finish("重新检测版本",true);state.Detail="已停止等待安装器；安装器仍可继续运行，请稍后检测版本。";throw;}catch(Exception ex){state.Finish("重新检测版本",true);state.Detail="无法确认安装结果："+ex.Message;}
-        finally{process.Dispose();}
+        }catch(OperationCanceledException){state.Finish("重新检测版本",true);state.Detail="已停止等待安装器；安装器仍可继续运行，请稍后检测版本。";throw;}catch(Exception ex){if(state.Active){state.Finish("重新检测版本",true);state.Detail="无法确认安装结果："+ex.Message;}throw;}
     }
     private void Options_Click(object sender,RoutedEventArgs e)
     {
@@ -496,6 +540,10 @@ public partial class MainWindow : Window
         f.Section("下载与更新");var folder=f.Text("默认下载目录",settings.DownloadFolder);f.FieldAction(folder,f.Action("浏览…",()=>{var picker=new OpenFolderDialog{Title="选择默认下载目录"};if(Directory.Exists(folder.Text))picker.InitialDirectory=folder.Text;if(picker.ShowDialog(f)==true)folder.Text=picker.FolderName;return Task.CompletedTask;}));var sameVersion=f.Select("同版本安装包已存在时",["每次询问：替换或跳过","重新下载并替换","跳过下载和安装"],settings.SameVersionDownload);f.Label("安装包直接保存在此目录，不创建项目或版本子文件夹。使用 Release 附件原名，同名文件按设置核对处理。替换前会核对旧下载记录，新文件校验成功后才覆盖。");f.Section("网络与启动");var proxy=f.Text("应用代理地址（http/https/socks5，无用户名密码；留空使用系统代理）",settings.Proxy);var direct=f.Check("直连（不使用系统代理）",settings.DirectConnection);f.Section("开机静默启动");var startup=f.Check("登录 Windows 后静默启动到托盘",settings.Startup);RenderStartupSettings(f,startup,previewPath);f.Section("外观");var dark=f.Check("深色模式",settings.Dark);
         f.Section("自动检查");var frequency=f.Select("后台刷新频率",RefreshSchedule.Labels,Array.IndexOf(RefreshSchedule.Hours,RefreshSchedule.Normalize(settings.RefreshIntervalHours)));
         f.Label("默认每天刷新一次，也可设为仅手动。切换页面只显示缓存；点击「检查更新」或托盘「立即检查更新」可强制刷新，不受周期限制。后台不下载；关闭窗口收起托盘。");
+        var autoBind=f.Check("自动关联可靠匹配的本机软件",settings.AutoBindMatchedSoftware);
+        f.Label("打开「自动匹配 / 批量关联」时，自动添加软件登记的 GitHub 仓库或唯一同名仓库。相似名称、简介和在线搜索结果仍需确认。");
+        var manageUpdates=f.Check("下载后自动安装或替换本机软件",settings.ManageLocalUpdates);
+        f.Label("手动发起更新后，Gitstar 会尝试正常关闭软件，并在更新后重新打开原先运行的程序。关闭此选项后，单项下载默认留在「下载待处理」。");
         f.Section("消息提醒");var messageFrequency=f.Select("消息轮询周期",NotificationSchedule.Labels,Array.IndexOf(NotificationSchedule.Minutes,NotificationSchedule.Normalize(settings.NotificationIntervalMinutes)));
         f.Label("默认跟随软件更新检查，也可独立设置消息周期或仅手动刷新。未读消息在消息按钮右上角显示小红点。服务器最短请求间隔与失败暂缓重试仍生效；消息窗口始终可手动刷新。");
         RenderUsage(f,previewPath);
@@ -511,6 +559,8 @@ public partial class MainWindow : Window
             var networkChanged=client.Text.Trim()!=settings.ClientId||proxy.Text.Trim()!=settings.Proxy||(direct.IsChecked==true)!=settings.DirectConnection;if(networkChanged&&ActiveRequests())throw new IOException("当前任务正在使用账号与网络连接，请等待任务结束后再修改这三项；其他设置可以正常保存。");
             settings.SelfRepository=AppInfo.Repository;settings.ClientId=client.Text.Trim();settings.DownloadFolder=Path.GetFullPath(folder.Text);settings.Proxy=proxy.Text.Trim();settings.DirectConnection=direct.IsChecked==true;settings.Startup=startup.IsChecked==true;settings.Dark=dark.IsChecked==true;
             settings.NotificationIntervalMinutes=NotificationSchedule.Minutes[messageFrequency.SelectedIndex];
+            settings.AutoBindMatchedSoftware=autoBind.IsChecked==true;
+            settings.ManageLocalUpdates=manageUpdates.IsChecked==true;
             settings.SameVersionDownload=sameVersion.SelectedIndex;settings.KeepLatestPackages=keepLatest.IsChecked==true;settings.DeleteInstalledPackages=autoDelete.IsChecked==true;settings.PromptInstalledPackageCleanup=promptDelete.IsChecked==true;settings.RefreshIntervalHours=RefreshSchedule.Hours[frequency.SelectedIndex];WindowsServices.Startup(settings.Startup);Save();if(networkChanged){var authorization=api.Credentials;api.Dispose();api=new(settings);ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);api.SetCredentials(authorization);AvatarCache.Configure(settings);}ApplyTheme();Display();f.Close();return Task.CompletedTask;
         },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;f.EnableEditGuard();f.SectionNavigation(previewPath!=null?(Environment.GetCommandLineArgs().Contains("--settings-usage")?"使用统计":Environment.GetCommandLineArgs().Contains("--settings-follow")?"关注列表":Environment.GetCommandLineArgs().Contains("--settings-about")?"关于":Environment.GetCommandLineArgs().Contains("--settings-appearance")?"外观":Environment.GetCommandLineArgs().Contains("--settings-auto")?"自动检查":Environment.GetCommandLineArgs().Contains("--settings-messages")?"消息提醒":Environment.GetCommandLineArgs().Contains("--settings-startup")?"开机静默启动":"下载与更新"):updateNotice!=null?"关于":null);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
@@ -603,6 +653,7 @@ public partial class MainWindow : Window
         settings.Dark=dark;ApplyTheme();
         if(Environment.GetCommandLineArgs().Contains("--self-update")){await SelfUpdateSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--scan-pipeline")){await ScanningSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
+        if(Environment.GetCommandLineArgs().Contains("--managed-updates")){await ManagedUpdatesSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--guest-software")){await GuestSoftwareSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--session-shutdown")){await SessionShutdownSmoke(path);return;}
         if(Environment.GetCommandLineArgs().Contains("--manual-exit")){await ManualExitSmoke(path);return;}
@@ -626,6 +677,7 @@ public partial class MainWindow : Window
         if(Environment.GetCommandLineArgs().Contains("--manual-software")){BindingDialog(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--source-sync")){SourceSyncSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--workspace-git-setup")){GitSetupDialog(this,GitInstallation.MissingMessage,path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
+        if(Environment.GetCommandLineArgs().Contains("--workspace-git-ownership")){GitOwnershipDialog(this,new GitWorkspace(""),new GitOwnershipException(@"C:\Agent\Github_Source\示例项目"),CancellationToken.None,path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--follow-removal")){await FollowRemovalSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--follow-management")){await FollowManagementSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(Environment.GetCommandLineArgs().Contains("--reminders")){ReminderSmoke(path);exit=true;tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
@@ -715,6 +767,8 @@ public partial class MainWindow : Window
         if(groupPreview || addPreview){if(groupPreview)GroupEditor(settings.LocalGroups.FirstOrDefault(),path);else AddProjectDialog(path);exit=true;tray.Icon?.Dispose();tray.Dispose();api.Dispose();store.Dispose();Application.Current.Shutdown();return;}
         if(matching){
             settings.Bindings.Clear();
+            if(!Environment.GetCommandLineArgs().Contains("--auto-binding"))settings.AutoBindMatchedSoftware=false;
+            installedFresh=true;
             installed=[
                 new("fixture1","示例编辑器","2.3.0","",RepositoryHint:"example/editor"),
                 new("fixture2","Sync","1.8.0",""),

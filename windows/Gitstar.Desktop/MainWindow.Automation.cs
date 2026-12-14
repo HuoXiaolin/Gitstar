@@ -150,7 +150,13 @@ public partial class MainWindow
         if(!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
         if(!configuredOnly&&!await EnsureSourceGit(this))return false;
         if(!await InferAutomation(project)){if(!configuredOnly&&ProjectsKey==key)AutomationConfigDialog(project);return false;}if(ProjectsKey!=key)return false;var config=projectAutomation[project.FullName];
-        if(!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
+        if(!configuredOnly)
+        {
+            var git=new GitWorkspace("");
+            var ct=scanLifetime.Token;
+            if(await ReadWithOwnershipRepair(this,git,()=>git.ReadRepositoryRoot(config.SourceFolder,ct),ct)==null)return false;
+        }
+        if(ProjectsKey!=key||!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
         var transfer=new TransferState();transfer.Stage("等待同步发布");automaticPublishing[project.FullName]=transfer;if(selectedProject==project.FullName)RenderProjectDetails(project);var completed=false;
         try{
             await Execute("自动发布",project.FullName,async ct=>{

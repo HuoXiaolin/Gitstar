@@ -44,16 +44,17 @@ public partial class MainWindow
         if(!settings.KeepLatestPackages || exit||quitting)return;
         foreach(var package in PackageRules.Outdated(packages,settings.Bindings)){if(!settings.KeepLatestPackages)return;await DeleteRecordedPackage(package);}
     }
-    private async Task CleanupInstalledPackages(string? currentPath=null)
+    private async Task CleanupInstalledPackages(string? currentPath=null,bool prompt=true)
     {
         if(exit||quitting || !installedFresh)return;
         var candidates = packages.Where(package => File.Exists(package.Path)
+            && !pendingInstallations.Any(item => item.Package.Path.Equals(package.Path, StringComparison.OrdinalIgnoreCase))
             && (currentPath == null ? !taskCoordinator.Uses("file:" + package.Path) : package.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase))
             && PackageRules.Installed(package, settings.Bindings, installed, FindPackageRelease(package))
             && (settings.DeleteInstalledPackages || !package.Prompted)).ToArray();
         if(candidates.Length==0)return;
         if(!settings.DeleteInstalledPackages){
-            if(!settings.PromptInstalledPackageCleanup)return;
+            if(!prompt||!settings.PromptInstalledPackageCleanup)return;
             var decision=DialogMessage.Show(this,"已确认对应软件达到安装包版本。删除这些安装包以释放空间？\n\n"+string.Join("\n",candidates.Select(p=>p.AssetName)),"清理已安装的安装包",MessageBoxButton.YesNo);
             foreach(var item in candidates){var index=packages.FindIndex(p=>p.Path.Equals(item.Path,StringComparison.OrdinalIgnoreCase));if(index>=0)packages[index]=packages[index] with{Prompted=true};}SavePackages();
             if(decision!=MessageBoxResult.Yes)return;

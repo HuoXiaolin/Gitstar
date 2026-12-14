@@ -14,12 +14,8 @@ public sealed partial class GitWorkspace
         var path=Path.GetFullPath(folder);
         if(!Directory.Exists(path)&&!allowMissing)throw new IOException("源码目录不存在，请选择新的目录。");
         var workingDirectory=ExistingAncestor(path);
-        var marker=false;
-        for(var directory=new DirectoryInfo(workingDirectory);directory!=null;directory=directory.Parent){
-            var metadata=Path.Combine(directory.FullName,".git");if(File.Exists(metadata)||Directory.Exists(metadata)){marker=true;break;}
-        }
-        if(!marker){if(File.Exists(Path.Combine(path,"HEAD"))&&Directory.Exists(Path.Combine(path,"objects")))throw new IOException("此目录是裸仓库，请选择包含源码的工作目录。");return new(path,"","");}
-        var root=Path.GetFullPath(await Run(workingDirectory,ct,"rev-parse","--show-toplevel"));var remotes=await Run(root,ct,"remote");
+        if(FindRepositoryFolder(workingDirectory)==null){if(File.Exists(Path.Combine(path,"HEAD"))&&Directory.Exists(Path.Combine(path,"objects")))throw new IOException("此目录是裸仓库，请选择包含源码的工作目录。");return new(path,"","");}
+        var root=await ReadRepositoryRoot(workingDirectory,ct);var remotes=await Run(root,ct,"remote");
         var remote=remotes.Split('\n').Select(s=>s.Trim()).Contains("origin")?await Run(root,ct,"remote","get-url","origin"):"";
         return new(path,root,remote);
     }
@@ -63,7 +59,7 @@ public sealed partial class GitWorkspace
     public async Task<GitProjectState> Inspect(string folder,CancellationToken ct)
     {
         var path=Path.GetFullPath(folder);if(!Directory.Exists(path))throw new IOException("本地目录不存在。");
-        var top=Path.GetFullPath(await Run(path,ct,"rev-parse","--show-toplevel"));
+        var top=await ReadRepositoryRoot(path,ct);
         if(!top.TrimEnd('\\','/').Equals(path.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase))throw new IOException("请选择 Git 仓库根目录。");
         string branch,commit="",remote="";
         try{branch=await Run(path,ct,"symbolic-ref","--short","HEAD");}catch(IOException){branch="分离 HEAD";}

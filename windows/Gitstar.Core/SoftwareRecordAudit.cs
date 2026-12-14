@@ -50,6 +50,7 @@ public static class SoftwareRecordAudit
     public static void Remove(Settings settings,Binding binding)
     {
         if(!settings.Bindings.Remove(binding))throw new IOException("软件记录已变化，请重新核对。");
+        SoftwareMatching.RememberUnlink(settings,binding,null);
         ReminderRules.ClearNotifications(settings,binding.AppId,null);
         var ids=binding.AliasIds.Append(binding.AppId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         settings.PortableApps.RemoveAll(app=>ids.Contains(app.Id)&&!settings.Bindings.Any(other=>other.AppId.Equals(app.Id,StringComparison.OrdinalIgnoreCase)||(app.ExecutablePath.Length>0&&SamePath(other.ExecutablePath,app.ExecutablePath))));

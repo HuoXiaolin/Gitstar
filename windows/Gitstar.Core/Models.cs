@@ -65,6 +65,9 @@ public class Settings
     public DateTimeOffset? LastCheck { get; set; }
     public int RefreshIntervalHours { get; set; } = 24;
     public int NotificationIntervalMinutes { get; set; }
+    public bool AutoBindMatchedSoftware { get; set; } = true;
+    public List<string> UnlinkedSoftware { get; set; } = [];
+    public bool ManageLocalUpdates { get; set; } = true;
     public List<Binding> Bindings { get; set; } = [];
     public List<InstalledApp> PortableApps { get; set; } = [];
     public List<string> ExtraRepositories { get; set; } = [];

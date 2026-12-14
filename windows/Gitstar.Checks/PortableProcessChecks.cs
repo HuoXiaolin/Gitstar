@@ -18,9 +18,21 @@ internal static class PortableProcessChecks
         try{
             await Ready(ready);await Ready(otherReady);var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase){program};var found=PortableProcessControl.Find(paths);
             try{check(found.Count==1&&found[0].Id==firstId,"portable close locates the exact executable path and excludes same-name other installations");}finally{foreach(var process in found)process.Dispose();}
+            check(PortableProcessControl.IsRunning(program) && PortableProcessControl.IsRunning(otherProgram),
+                "managed preflight detects running programs by full executable path");
+            using (var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(450)))
+            {
+                var stopped = false;
+                try { await PortableProcessControl.CloseForUpdate(program, paths, cancelled.Token); }
+                catch (OperationCanceledException) { stopped = true; }
+                check(stopped && !first.HasExited && !unrelated.HasExited,
+                    "managed close waits for a windowless target and never force-stops either copy");
+            }
             var rejected=false;try{await PortableProcessControl.Stop(unrelated,paths,true,CancellationToken.None);}catch(IOException){rejected=true;}check(rejected&&!unrelated.HasExited,"portable close refuses a process outside the reviewed replacement targets");
             using(var cancelled=new CancellationTokenSource()){cancelled.Cancel();rejected=false;try{await PortableProcessControl.Stop(first,paths,true,cancelled.Token);}catch(OperationCanceledException){rejected=true;}check(rejected&&!first.HasExited,"cancelling before portable auto-close leaves the target process running");}
             await PortableProcessControl.Stop(first,paths,true,CancellationToken.None);check(first.HasExited&&!unrelated.HasExited,"automatic portable close terminates only its own non-windowed target when graceful close is unavailable");
+            check(await PortableProcessControl.CloseForUpdate(program, paths, CancellationToken.None) == false && !unrelated.HasExited,
+                "a same-name copy elsewhere does not trigger a restart for the inactive target");
             var updated=original.Concat(new byte[]{42}).ToArray();
             var payload=Directory.CreateDirectory(Path.Combine(root,"portable-payload")).FullName;
             File.WriteAllBytes(Path.Combine(payload,"Editor.exe"),updated);

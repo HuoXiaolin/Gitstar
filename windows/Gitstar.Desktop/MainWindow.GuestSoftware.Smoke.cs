@@ -17,6 +17,7 @@ public partial class MainWindow
         var transport = new GuestSoftwareTransport(artifact);
         api.Dispose();api = new(settings, transport);
         settings.Account = "";settings.Notified.Clear();settings.Bindings.Clear();
+        settings.ManageLocalUpdates = false; // Exercise the opt-out path and retained pending item.
         settings.DownloadFolder=Path.Combine(store.Root,"downloads");
         AccountLabel();Page(true);
         installed =
