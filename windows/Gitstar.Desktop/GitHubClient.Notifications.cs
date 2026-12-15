@@ -34,20 +34,25 @@ public sealed partial class GitHubClient
     private string? noticeModified;
     private string noticeToken="";
     private GitHubNoticePage? noticeUnread;
+    private long noticeCacheSequence;
     public DateTimeOffset NotificationPollAfter {get;private set;}
     public async Task<GitHubNoticePage> Notifications(bool all,int page,CancellationToken ct)
     {
         if(Token.Length==0)throw new IOException("请先登录 GitHub 后查看消息。");
         if(page<1||page>1000)throw new ArgumentOutOfRangeException(nameof(page));
-        if(noticeToken!=Token){noticeToken=Token;noticeModified=null;noticeUnread=null;NotificationPollAfter=default;}
+        var accountToken=Token;
+        if(noticeToken!=accountToken){noticeToken=accountToken;noticeModified=null;noticeUnread=null;NotificationPollAfter=default;}
         var cache=!all&&page==1;string? modified=null;
-        var data=await Request($"notifications?all={all.ToString().ToLowerInvariant()}&per_page=50&page={page}",ct:ct,modifiedSince:cache&&noticeUnread!=null?noticeModified:null,headers:response=>{
+        var previous=cache?noticeUnread:null;
+        var sequence=cache?++noticeCacheSequence:0;
+        var data=await Request($"notifications?all={all.ToString().ToLowerInvariant()}&per_page=50&page={page}",ct:ct,modifiedSince:previous!=null?noticeModified:null,headers:response=>{
+            if(accountToken!=Token)return;
             var seconds=60;if(response.Headers.TryGetValues("X-Poll-Interval",out var values)&&int.TryParse(values.FirstOrDefault(),out var interval))seconds=Math.Max(seconds,interval);
             NotificationPollAfter=DateTimeOffset.UtcNow.AddSeconds(seconds);
             if(response.Headers.TryGetValues("Last-Modified",out var dates))modified=dates.FirstOrDefault();
             else if(response.Content.Headers.TryGetValues("Last-Modified",out var contentDates))modified=contentDates.FirstOrDefault();
         });
-        if(data.ValueKind==JsonValueKind.Undefined&&cache&&noticeUnread!=null)return noticeUnread;
+        if(data.ValueKind==JsonValueKind.Undefined&&previous!=null)return previous;
         if(data.ValueKind!=JsonValueKind.Array)throw new IOException("GitHub 消息列表格式异常，请稍后重试。");
         var items=new List<GitHubNotice>();
         foreach(var item in data.EnumerateArray()){
@@ -56,7 +61,8 @@ public sealed partial class GitHubClient
             items.Add(new(id,S(repository,"full_name"),S(subject,"title"),S(subject,"type"),S(item,"reason"),item.TryGetProperty("unread",out var unread)&&unread.ValueKind==JsonValueKind.True,DateTimeOffset.TryParse(S(item,"updated_at"),out var updated)?updated:null,S(subject,"url"),S(subject,"latest_comment_url")));
         }
         var result=new GitHubNoticePage(items.DistinctBy(item=>item.Id).ToList(),data.GetArrayLength()==50);
-        if(cache){noticeUnread=result;noticeModified=modified;}return result;
+        // An older poll can finish after a manual refresh or an account switch.
+        if(cache&&sequence==noticeCacheSequence&&accountToken==Token){noticeUnread=result;noticeModified=modified;}return result;
     }
     public async Task<GitHubNoticePreview> NotificationPreview(GitHubNotice item,CancellationToken ct)
     {

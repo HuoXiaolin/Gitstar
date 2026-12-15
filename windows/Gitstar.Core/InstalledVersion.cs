@@ -15,6 +15,9 @@ public record VersionEvidence(string Version,string Source,string Path)
 }
 public static class InstalledVersion
 {
+    internal static bool HasVerifiedExecutable(InstalledApp app) => !app.VersionNeedsReview && app.ExecutablePath.Length > 0
+        && !app.VersionSource.StartsWith("注册表", StringComparison.Ordinal);
+
     public static string NormalizeVersion(string value)
     {
         var text=value.Trim();if(Regex.IsMatch(text,@"^\d+(?:,\s*\d+){1,3}$"))text=Regex.Replace(text,@",\s*",".");

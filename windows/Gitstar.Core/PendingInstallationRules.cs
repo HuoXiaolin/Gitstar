@@ -59,7 +59,7 @@ public static class PendingInstallationRules
         var migrated=compatible.Where(binding=>binding.AliasIds.Contains(item.App.Id,StringComparer.OrdinalIgnoreCase))
             .Where(binding=>{
                 var app=InstalledVersion.Find(all,binding.AppId);
-                if(app==null || !HasVerifiedExecutable(app) || app.Portable!=item.App.Portable)return false;
+                if(app==null || !InstalledVersion.HasVerifiedExecutable(app) || app.Portable!=item.App.Portable)return false;
                 if(binding.ExecutablePath.Length>0 && PathKey(binding.ExecutablePath)!=PathKey(app.ExecutablePath))return false;
                 return folder.Length==0 || PathKey(Path.GetDirectoryName(app.ExecutablePath)??"")==folder;
             }).Take(2).ToArray();
@@ -76,7 +76,7 @@ public static class PendingInstallationRules
         var app=CurrentApp(item,bindings,apps);if(app==null||app.VersionNeedsReview)return false;
         if (app.ComponentPaths.Length > 0 && ProgramPath(item).Length == 0)
             return ConfirmedComponents(item.App, app, item.TargetVersion, item.Package.Prerelease);
-        if(!HasVerifiedExecutable(app))return false;
+        if(!InstalledVersion.HasVerifiedExecutable(app))return false;
         var expected=PathKey(ProgramPath(item));if(expected.Length>0&&PathKey(app.ExecutablePath)!=expected)return false;
         return InstallerVersionRules.Compare(app.Version,item.TargetVersion,item.Package.Prerelease) is >=0;
     }
@@ -89,8 +89,6 @@ public static class PendingInstallationRules
             || !original.ComponentPaths.All(path => current.ComponentPaths.Contains(path, StringComparer.OrdinalIgnoreCase))) return false;
         return InstallerVersionRules.Compare(current.RegisteredVersion, target, prerelease) is >= 0;
     }
-    private static bool HasVerifiedExecutable(InstalledApp app)=>!app.VersionNeedsReview && app.ExecutablePath.Length>0
-        && !app.VersionSource.StartsWith("注册表",StringComparison.Ordinal);
     public static bool Superseded(PendingInstallation item,IEnumerable<Release> freshReleases)
     {
         var latest=Rules.SelectRelease(freshReleases.Where(release=>release.Repository.Equals(item.Package.Repository,StringComparison.OrdinalIgnoreCase)),item.Binding);

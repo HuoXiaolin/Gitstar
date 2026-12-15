@@ -68,10 +68,18 @@ if(args.FirstOrDefault()=="--inspect-repository-search"){using var api=new GitHu
 if(args.FirstOrDefault()=="--inspect-rankings"){using var api=new GitHubClient(new());foreach(var kind in new[]{RankingKind.Trending,RankingKind.New,RankingKind.Popular,RankingKind.Search}){var page=await api.Rankings(kind,kind==RankingKind.New?1:0,1,kind==RankingKind.Search?"QuickLook":"",CancellationToken.None);Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{Kind=kind.ToString(),Count=page.Items.Count,page.Total,First=page.Items.FirstOrDefault()?.Repository.FullName}));}return;}
 var count=0;
 void Check(bool value,string label){if(!value)throw new Exception("FAIL: "+label);Console.WriteLine("PASS: "+label);count++;}
+if(args is ["--check-notifications"])
+{
+    await NotificationChecks.Run(Check);
+    await RepositoryIssueChecks.Run(Check);
+    Console.WriteLine($"All {count} notification and repository issue checks passed.");
+    return;
+}
 StartupAndReminderChecks.Run(Check);
 BindingManagementChecks.Run(Check);
 ManagedUpdateChecks.Run(Check);
 await BatchInstallChecks.Run(Check);
+InstallerBuildChecks.Run(Check);
 await AuthenticationChecks.Run(Check);
 FollowHistoryChecks.Run(Check);
 ProgramVersion Executable(string name,string product,string version,string fileVersion="")=>new(Path.Combine("C:\\Apps\\Example",name),product,product,version,fileVersion);

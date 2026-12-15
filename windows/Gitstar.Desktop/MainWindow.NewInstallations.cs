@@ -13,6 +13,7 @@ public partial class MainWindow
         var targets=settings.Bindings.Where(binding=>binding.Repository.Equals(package.Repository,StringComparison.OrdinalIgnoreCase)&&package.Tag.StartsWith(binding.TagPrefix,StringComparison.Ordinal)&&(binding.AssetPattern.Length==0||package.AssetName.Contains(binding.AssetPattern,StringComparison.OrdinalIgnoreCase))).Select(binding=>(Binding:binding,App:InstalledVersion.Find(installed,binding.AppId))).Where(item=>item.App!=null).ToArray();
         release ??= FindPackageRelease(package);
         var entry = targets.Length == 1 ? PendingInstallationRules.Create(package, targets[0].App!, targets[0].Binding, release) : NewInstallationRules.Create(package, release);
+        entry = ResolvePendingTarget(entry);
         PendingInstallationRules.Upsert(pendingInstallations,entry);SavePendingInstallations();RefreshPendingInstallationRows();UpdatePendingDownloadBadge();return entry;
     }
     private void ReconcileNewInstallations(List<InstalledApp> detected)
@@ -36,6 +37,7 @@ public partial class MainWindow
         var generation=++inventoryGeneration;
         var portable=settings.PortableApps.ToArray();var bindings=settings.Bindings.Select(binding=>binding.Snapshot()).ToArray();var known=installed.ToArray();
         var detected=smokeMode&&newInstallScanSmoke!=null?await newInstallScanSmoke(ct):await Task.Run(()=>WindowsServices.Scan(portable,bindings,known,ct),ct);
+        if (account == PackagesKey && !exit && !quitting) await RecoverInstallerBuilds(detected,ct);
         ct.ThrowIfCancellationRequested();if(account!=PackagesKey||exit||quitting||generation!=inventoryGeneration)throw new OperationCanceledException("账号、运行状态或安装复检批次已改变。");SetInstalled(detected,true);PlanUpdates();Display();return detected;
     }
     private async Task ContinueNewInstallation(PendingInstallation item,bool reopenInstaller=false,bool silent=false)

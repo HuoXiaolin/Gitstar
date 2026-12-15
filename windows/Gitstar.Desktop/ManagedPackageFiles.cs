@@ -74,6 +74,35 @@ public static class ManagedPackageFiles
         return true;
     }
 
+    // Metadata is only a hint until the file's bytes match the recorded download.
+    // Keep the read handle open throughout inspection. Do not launch the installer.
+    internal static async Task<InstallerBuild?> ReadBuild(DownloadedPackage package, long assetId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!InstallerBuild.CanInspect(package)) return null;
+        try
+        {
+            Validate(package);
+            using var stream = Open(package.Path, false);
+            if (stream.Length != package.Size) return null;
+            InstallerBuild? build;
+            if (package.Path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+                build = InstallerBuild.FromMetadata(package, assetId, WindowsServices.MsiProductVersion(package.Path), "");
+            else
+            {
+                var data = FileVersionInfo.GetVersionInfo(package.Path);
+                build = InstallerBuild.FromMetadata(package, assetId, data.ProductVersion ?? "", data.FileVersion ?? "");
+            }
+            if (build == null) return null;
+            await Verify(stream, package, ct);
+            return build;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     public static async Task Verify(DownloadedPackage package,CancellationToken ct=default)
     {
         Validate(package);using var stream=Open(package.Path,false);await Verify(stream,package,ct);

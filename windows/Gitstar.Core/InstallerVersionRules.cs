@@ -13,6 +13,24 @@ public static class InstallerVersionRules
     private static string NumericVersion(string version) => version.Trim().TrimStart('v', 'V').Split('-', '+')[0];
     private static bool IsPreview(string version) => version.Split('+')[0].Contains('-');
 
+    // A setup EXE can carry a more precise product version than its stable filename.
+    // A numeric Windows file version is acceptable only for that same product line.
+    private static readonly Regex NamedBuild = new(@"^\d+(?:\.\d+){1,3}-(?:alpha|beta|rc|preview|pre|nightly|dev|canary|snapshot)\d*(?:[.-][0-9A-Za-z]+)*$", RegexOptions.IgnoreCase);
+    public static string? EmbeddedPreview(string product, string file)
+    {
+        var first = InstalledVersion.NormalizeVersion(product);
+        var second = InstalledVersion.NormalizeVersion(file);
+        var version = string.IsNullOrWhiteSpace(product) ? second : first;
+        if (!NamedBuild.IsMatch(version)) return null;
+        if (!string.IsNullOrWhiteSpace(file) && Rules.CompareVersions(version, second) != 0
+            && Rules.CompareVersions(NumericVersion(version), second) != 0) return null;
+        return version;
+    }
+
+    private static string ResolveBuild(string target, InstallerBuild? build) =>
+        build != null && !IsPreview(target) && NamedBuild.IsMatch(build.Version)
+        && Rules.CompareVersions(NumericVersion(build.Version), target) == 0 ? build.Version : target;
+
     // Some stable releases include an ordered build date in both the tag and the Windows version.
     // Named previews, and numeric prereleases without a date, keep their normal SemVer ordering.
     private static readonly Regex DatedVersion = new(@"^[vV]?(?<core>\d+(?:\.\d+){1,3})-(?:(?<revision>[0-9]{1,7})-(?<day>[0-9]{8})|(?<day>[0-9]{8})(?:-(?<revision>[0-9]{1,7}))?)(?:\+[a-zA-Z0-9.-]+)?$");
@@ -74,10 +92,14 @@ public static class InstallerVersionRules
         return previews.Length == 1 ? previews[0] : declared;
     }
 
-    public static string Target(Release release, Binding binding, Asset? asset = null)
+    public static string Target(Release release, Binding binding, Asset? asset = null, IEnumerable<InstallerBuild>? builds = null)
     {
         var raw = VersionFromTag(release.Tag, binding.TagPrefix);
-        if (asset != null) return PreferDeclared(AttachmentVersion(asset, raw, release.Assets), raw);
+        if (asset != null)
+        {
+            var target = PreferDeclared(AttachmentVersion(asset, raw, release.Assets), raw);
+            return ResolveBuild(target, builds?.FirstOrDefault(build => build.Matches(release, asset)));
+        }
 
         var versions = release.Assets.Where(Rules.IsWindowsInstallCandidate)
             .Where(item => binding.AssetPattern.Length == 0 || item.Name.Contains(binding.AssetPattern, StringComparison.OrdinalIgnoreCase))
@@ -88,14 +110,15 @@ public static class InstallerVersionRules
     private static string PreferDeclared(string? declared, string raw) =>
         declared != null && Rules.CompareVersions(declared, raw) != 0 && (IsPreview(declared) || Dated(raw) == null) ? declared : raw;
 
-    public static string Target(DownloadedPackage package, Binding binding, Release? release = null, string? savedTarget = null)
+    public static string Target(DownloadedPackage package, Binding binding, Release? release = null, string? savedTarget = null,
+        IEnumerable<InstallerBuild>? builds = null)
     {
         var raw = VersionFromTag(package.Tag, binding.TagPrefix);
         var attachments = release != null && release.Id == package.ReleaseId && release.Tag == package.Tag
             && release.Repository.Equals(package.Repository, StringComparison.OrdinalIgnoreCase) ? release.Assets : [];
         var asset = new Asset(0, package.AssetName, package.Size, "", "sha256:" + package.Sha256);
         var declared = AttachmentVersion(asset, raw, attachments);
-        var target = PreferDeclared(declared, raw);
+        var target = ResolveBuild(PreferDeclared(declared, raw), builds?.FirstOrDefault(build => build.Matches(package)));
 
         // Keep a target already resolved for this saved package when the release cache is pruned.
         if (savedTarget != null && !IsPreview(target) && IsPreview(savedTarget)

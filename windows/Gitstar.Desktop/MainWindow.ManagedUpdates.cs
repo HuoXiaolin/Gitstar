@@ -10,6 +10,8 @@ public partial class MainWindow
 
     private PendingInstallation? PendingForUpdate(Card card) => pendingInstallations.LastOrDefault(item =>
         item.NewInstall == null && PackageRules.SameRelease(item.Package, card.Release)
+        && !card.Release.Assets.Any(a => a.Name.Equals(item.Package.AssetName, StringComparison.OrdinalIgnoreCase)
+            && a.Digest is {Length:>0} && !PackageRules.MatchesAttachment(item.Package, card.Release, a))
         && PendingInstallationRules.CurrentBinding(item, settings.Bindings, installed) == card.Update?.Binding);
 
     private static bool SupportsManagedPackage(PendingInstallation item) =>

@@ -203,8 +203,33 @@ public partial class MainWindow
             && denied.Length == 2 && denied.All(i=>File.Exists(i.Package.Path)
                 && pendingInstallationMessages.GetValueOrDefault(i.Id)?.Contains("取消本批管理员授权") == true);
         passed &= deniedOnce;
+
+        // The build is not known when the batch is queued. A scan discovers it before
+        // verification and the final summary must use that build, not the old release tag.
+        const string bundledVersion = "2.0.0-beta.20261214.1";
+        var bundled = Fixture("Bundled", false);
+        PlanUpdates();
+        Display();
+        var bundledCard = model.Cards.Single(c => c.Update!.App.Id == bundled.Id);
+        var bundledLaunches = 0;
+        managedRunningSmoke = _ => false;
+        newInstallLaunchSmoke = (installer, _) =>
+        {
+            var package = packages.Single(p => p.Path == installer);
+            var proof = InstallerBuild.FromMetadata(package,bundledCard.Release.Assets.Single().Id,bundledVersion,bundledVersion);
+            RememberInstallerBuilds([proof ?? throw new IOException("Missing test build")]);
+            bundledLaunches++;
+            return Task.CompletedTask;
+        };
+        matchedScanSmoke = _ => Task.FromResult(installed.Select(app =>
+            app.Id == bundled.Id && bundledLaunches > 0 ? app with {Version=bundledVersion} : app).ToList());
+        await RunManagedBatch([PrepareJob(bundledCard)],settings.DownloadFolder,false);
+        var bundledVerified = bundledLaunches == 1 && !pendingInstallations.Any(p => p.App.Id == bundled.Id)
+            && !updates.Any(u => u.App.Id == bundled.Id)
+            && operations.Any(o => o.Kind == "批量更新" && o.Results.Contains($"成功：{bundled.Name} · {bundledVersion}"));
+        passed &= bundledVerified;
         File.WriteAllText(Path.ChangeExtension(path, ".managed.json"), JsonSerializer.Serialize(new {
-            prompts, deniedOnce, normalInstalls, inspected,
+            prompts, deniedOnce, normalInstalls, inspected, bundledVerified,
             passed, launches, restarts, runningChecks, batchRequests, batchRestarts, retryable, retried, singleVerified, unknownSkipped,
             transport.Requests, Pending=pendingInstallations.Count,
             Remaining=model.Cards.Select(c=>c.Title), Operations=operations.Select(o=>new{o.Kind,o.State,o.Results}),

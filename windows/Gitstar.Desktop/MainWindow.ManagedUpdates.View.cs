@@ -228,15 +228,19 @@ public partial class MainWindow
                         ct.ThrowIfCancellationRequested();
                         if (account != PackagesKey || quitting || exit) return;
                         var current = InstalledVersion.Find(installed, update.Binding.AppId);
+                        // Download or legacy recovery may have identified the real build after the dialog opened.
+                        var target = update.App.Portable ? update.TargetVersion : job.Pending != null
+                            ? ResolvePendingTarget(job.Pending).TargetVersion
+                            : InstallerVersionRules.Target(card.Release,update.Binding,job.Asset,installerBuilds);
                         if (installedFresh && current != null &&
-                            (PendingInstallationRules.ConfirmedComponents(update.App, current, update.TargetVersion, card.Release.Prerelease)
+                            (PendingInstallationRules.ConfirmedComponents(update.App, current, target, card.Release.Prerelease)
                             || current is { VersionNeedsReview:false, ExecutablePath.Length:>0 }
                             && !current.VersionSource.StartsWith("注册表", StringComparison.Ordinal)
                             && current.ExecutablePath.Equals(update.App.ExecutablePath, StringComparison.OrdinalIgnoreCase)
-                            && InstallerVersionRules.Compare(current.Version, update.TargetVersion, card.Release.Prerelease) is >= 0))
+                            && InstallerVersionRules.Compare(current.Version, target, card.Release.Prerelease) is >= 0))
                         {
                             verified++;
-                            parent.Results.Add("成功：" + label);
+                            parent.Results.Add($"成功：{card.Title} · {target}");
                         }
                         else
                         {

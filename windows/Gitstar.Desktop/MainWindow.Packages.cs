@@ -25,7 +25,17 @@ public partial class MainWindow
         var family=PackageRules.Family(asset.Name);
         if(path.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)){try{var platform=WindowsServices.MsiPlatform(path).Split(';')[0].Trim().ToLowerInvariant();family="windows/"+(platform=="intel"?"x86":platform);}catch(IOException){}}
         var size=asset.SizeIsApproximate?new FileInfo(path).Length:asset.Size;
-        ct.ThrowIfCancellationRequested();if(account!=PackagesKey)throw new OperationCanceledException("账号已变化，文件已保存，未写入其他账号的下载记录。");packages.RemoveAll(p=>p.Path.Equals(path,StringComparison.OrdinalIgnoreCase));packages.Add(new(release.Repository,release.Id,release.Tag,release.Prerelease,release.Published,asset.Name,Path.GetFullPath(path),Path.GetFullPath(root),size,digest,family){RetainForBatch=retainForBatch,DownloadedAt=DateTimeOffset.Now});SavePackages();RefreshPackageManager?.Invoke();
+        var package = new DownloadedPackage(release.Repository,release.Id,release.Tag,release.Prerelease,release.Published,
+            asset.Name,Path.GetFullPath(path),Path.GetFullPath(root),size,digest,family){RetainForBatch=retainForBatch,DownloadedAt=DateTimeOffset.Now};
+        var build = !retainForBatch && InstallerBuild.CanInspect(package)
+            ? await Task.Run(() => ManagedPackageFiles.ReadBuild(package,asset.Id,ct),ct) : null;
+        ct.ThrowIfCancellationRequested();
+        if(account!=PackagesKey)throw new OperationCanceledException("账号已变化，文件已保存，未写入其他账号的下载记录。");
+        packages.RemoveAll(p=>p.Path.Equals(path,StringComparison.OrdinalIgnoreCase));
+        packages.Add(package);
+        SavePackages();
+        if (build != null) RememberInstallerBuilds([build]);
+        RefreshPackageManager?.Invoke();
     }
     private async Task<bool> DeleteRecordedPackage(DownloadedPackage package,bool allowCurrent=false)
     {
@@ -50,7 +60,7 @@ public partial class MainWindow
         var candidates = packages.Where(package => File.Exists(package.Path)
             && !pendingInstallations.Any(item => item.Package.Path.Equals(package.Path, StringComparison.OrdinalIgnoreCase))
             && (currentPath == null ? !taskCoordinator.Uses("file:" + package.Path) : package.Path.Equals(currentPath, StringComparison.OrdinalIgnoreCase))
-            && PackageRules.Installed(package, settings.Bindings, installed, FindPackageRelease(package))
+            && PackageRules.Installed(package, settings.Bindings, installed, FindPackageRelease(package), installerBuilds)
             && (settings.DeleteInstalledPackages || !package.Prompted)).ToArray();
         if(candidates.Length==0)return;
         if(!settings.DeleteInstalledPackages){

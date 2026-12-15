@@ -40,17 +40,20 @@ public static partial class WindowsServices
         return result == success ? text.ToString() : "";
     }
 
-    internal static bool MachineMsi(string path)
+    internal static bool MachineMsi(string path) => MsiProperty(path, "ALLUSERS") == "1";
+    internal static string MsiProductVersion(string path) => MsiProperty(path, "ProductVersion");
+
+    private static string MsiProperty(string path, string name)
     {
-        if (MsiOpenDatabase(Path.GetFullPath(path), IntPtr.Zero, out var database) != 0) return false;
+        if (MsiOpenDatabase(Path.GetFullPath(path), IntPtr.Zero, out var database) != 0) return "";
         try
         {
-            if (MsiDatabaseOpenView(database, "SELECT `Value` FROM `Property` WHERE `Property`='ALLUSERS'", out var view) != 0)
-                return false;
+            if (MsiDatabaseOpenView(database, $"SELECT `Value` FROM `Property` WHERE `Property`='{name}'", out var view) != 0)
+                return "";
             try
             {
-                if (MsiViewExecute(view, 0) != 0 || MsiViewFetch(view, out var record) != 0) return false;
-                try { return ReadMsiText((StringBuilder value, ref uint size) => (int)MsiRecordGetString(record, 1, value, ref size)) == "1"; }
+                if (MsiViewExecute(view, 0) != 0 || MsiViewFetch(view, out var record) != 0) return "";
+                try { return ReadMsiText((StringBuilder value, ref uint size) => (int)MsiRecordGetString(record, 1, value, ref size)); }
                 finally { MsiCloseHandle(record); }
             }
             finally { MsiCloseHandle(view); }

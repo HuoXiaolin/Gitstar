@@ -133,6 +133,8 @@ public partial class MainWindow : Window
         var generation=inventoryGeneration;var portable=settings.PortableApps.ToArray();var bindings=settings.Bindings.Select(b=>b.Snapshot()).ToArray();var known=installed.ToArray();var inputKey=accountKey+JsonSerializer.Serialize(new{generation,portable,bindings,known});
         if(installedScan==null || installedScan.IsCompleted || installedScanKey!=inputKey){installedScanKey=inputKey;installedScan=Task.Run(()=>WindowsServices.Scan(portable,bindings,known,scanLifetime.Token));}
         var detected=await installedScan.WaitAsync(ct);if(exit || quitting || accountKey!=CacheKey || generation!=inventoryGeneration)return;
+        await RecoverInstallerBuilds(detected,ct);
+        if(exit || quitting || accountKey!=CacheKey || generation!=inventoryGeneration)return;
         SetInstalled(detected,true);
     }
     private async Task ScanMatchedAsync(CancellationToken ct=default,bool afterChange=false)
@@ -143,6 +145,8 @@ public partial class MainWindow : Window
         if(bindings.Length==0)return;
         var scanKey=accountKey+JsonSerializer.Serialize(new{generation,bindings,portable,known});
         var fresh=smokeMode&&matchedScanSmoke!=null?await matchedScanSmoke(ct):await matchedScans.Run(scanKey,()=>Task.FromResult(WindowsServices.ScanMatched(bindings,portable,known,scanLifetime.Token)),ct);if(exit || quitting || accountKey!=CacheKey || generation!=inventoryGeneration)return;
+        await RecoverInstallerBuilds(fresh,ct);
+        if(exit || quitting || accountKey!=CacheKey || generation!=inventoryGeneration)return;
         SetInstalled(installed.Where(a=>!bindings.Any(b=>InstalledVersion.Find([a],b.AppId)!=null)).Concat(fresh).ToList());
     }
     private void SetInstalled(List<InstalledApp> detected,bool fullInventory=false){var repair=InstalledIdentity.Reconcile(settings,detected,installed);installed=repair.Apps;installedFresh=true;if(fullInventory)ReconcileNewInstallations(installed);store.Set("settings",settings);SaveInstalledSnapshot();}
@@ -151,6 +155,7 @@ public partial class MainWindow : Window
     private void SaveOperations()=>store.Set(OperationsKey,operations);
     private void SwitchOperations(){operations.Clear();operations.AddRange(store.Get(OperationsKey,new List<Operation>()));}
     private void LoadCache() {
+        installerBuilds=store.Get(InstallerBuildsKey,new List<InstallerBuild>());
         publicSoftwareVersions.Clear();guestSoftwareRetryAt=null;
         if(api.Token.Length==0)
             foreach(var entry in store.Get(CacheKey+"/public-software-releases",new Dictionary<string,PublicReleaseVersion>()))
@@ -222,7 +227,8 @@ public partial class MainWindow : Window
                 publicPageOnly = app.Portable
                     ? PackagePreference.Select(release.Assets, System.Runtime.InteropServices.RuntimeInformation.OSArchitecture, binding.AssetPattern, portable:true)==null
                     : asset==null;
-            var target = InstallerVersionRules.Target(release, binding, app.Portable ? null : asset);
+            var target = InstallerVersionRules.Target(release, binding, app.Portable ? null : asset,
+                InstallerBuild.VerifiedProgram(app,binding) ? installerBuilds : null);
             if (InstallerVersionRules.Compare(target, app.Version, release.Prerelease) > 0) updates.Add(new(app, binding, release, asset) { TargetVersion = target, PublicPageOnly = publicPageOnly });
         }
         if(tray!=null){tray.Text=$"Gitstar · {updates.Count} 个软件可更新";var old=tray.Icon;tray.Icon=TrayBadge.Create(updates.Count>0);old?.Dispose();}
@@ -563,7 +569,7 @@ public partial class MainWindow : Window
         var manageUpdates=f.Check("下载后静默安装或自动替换本机软件",settings.ManageLocalUpdates);
         f.Label(ManagedUpdateNotice + " 关闭后，单项更新默认只下载。");
         f.Section("消息提醒");var messageFrequency=f.Select("消息轮询周期",NotificationSchedule.Labels,Array.IndexOf(NotificationSchedule.Minutes,NotificationSchedule.Normalize(settings.NotificationIntervalMinutes)));
-        f.Label("默认跟随软件更新检查，也可独立设置消息周期或仅手动刷新。未读消息在消息按钮右上角显示小红点。服务器最短请求间隔与失败暂缓重试仍生效；消息窗口始终可手动刷新。");
+        f.Label("默认跟随软件更新检查，也可选择独立周期或仅手动刷新。红点只提醒 GitHub 未读且本机还没看过的通知。点开后仅标为本地已读，有新动态时再提醒。后台检查遵守服务器最短请求间隔，失败后暂缓重试。");
         RenderUsage(f,previewPath);
         RenderAbout(f,updateNotice);
         var reauthorize=f.Action("重新授权 GitHub",()=>{if(ActiveRequests())throw new IOException("当前有任务正在使用授权，请在任务结束后重新授权。其他设置仍可查看或保存。");settings.ClientId=client.Text.Trim();Save();f.Close();AuthorizeGitHub();return Task.CompletedTask;});

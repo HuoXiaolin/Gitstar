@@ -26,7 +26,7 @@ public partial class MainWindow
             if(PackagePreference.Select([new(0,package.AssetName,package.Size,"","")],System.Runtime.InteropServices.RuntimeInformation.OSArchitecture)==null)continue;
             foreach(var binding in settings.Bindings.Where(binding=>binding.Repository.Equals(package.Repository,StringComparison.OrdinalIgnoreCase)&&package.Tag.StartsWith(binding.TagPrefix,StringComparison.Ordinal))){
                 var app=InstalledVersion.Find(installed,binding.AppId);if(app==null||PackagePreference.Select([new(0,package.AssetName,package.Size,"","")],System.Runtime.InteropServices.RuntimeInformation.OSArchitecture,portable:app.Portable)==null)continue;
-                PendingInstallationRules.Upsert(pendingInstallations, PendingInstallationRules.Create(package, app, binding, FindPackageRelease(package)));
+                PendingInstallationRules.Upsert(pendingInstallations, ResolvePendingTarget(PendingInstallationRules.Create(package, app, binding, FindPackageRelease(package))));
             }
         }
         if (importLegacy || targetsChanged) SavePendingInstallations();
@@ -38,7 +38,7 @@ public partial class MainWindow
     private PendingInstallation AddPendingInstallation(Card card,Release release,string path)
     {
         var package=packages.Single(item=>item.Path.Equals(path,StringComparison.OrdinalIgnoreCase));
-        var pending = PendingInstallationRules.Create(package, card.Update!.App, card.Update.Binding, release);
+        var pending = ResolvePendingTarget(PendingInstallationRules.Create(package, card.Update!.App, card.Update.Binding, release));
         PendingInstallationRules.Upsert(pendingInstallations,pending);SavePendingInstallations();
         var saved=pendingInstallations.Last(item=>item.Package.Path.Equals(path,StringComparison.OrdinalIgnoreCase)&&PendingInstallationRules.SameContext(item,pending));
         card.Transfer.Finish("继续安装");card.Transfer.Detail=path;
@@ -94,7 +94,8 @@ public partial class MainWindow
 
     private PendingInstallation ResolvePendingTarget(PendingInstallation item)
     {
-        var version = InstallerVersionRules.Target(item.Package, item.Binding, FindPackageRelease(item.Package), item.TargetVersion);
+        var version = InstallerVersionRules.Target(item.Package, item.Binding, FindPackageRelease(item.Package), item.TargetVersion,
+            item.App.Portable ? null : installerBuilds);
         return version == item.TargetVersion ? item : item with { TargetVersion = version };
     }
 
@@ -145,6 +146,7 @@ public partial class MainWindow
                 if(smokeMode&&pendingInstallationSmokeAction!=null){await pendingInstallationSmokeAction(item);return;}
                 await ScanMatchedAsync(ct,afterChange:true);PlanUpdates();Display();
                 if(pendingInstallations.All(entry=>entry.Id!=item.Id))return;
+                item=ResolvePendingTarget(item);
                 if(PendingInstallationRules.Installed(item,settings.Bindings,installed,installedFresh))return;
                 ct.ThrowIfCancellationRequested();card=PendingCard(item)??throw new IOException("软件关联已变化，请重新核对安装位置。");
                 var package=item.Package.Path;var state=card.Transfer;
