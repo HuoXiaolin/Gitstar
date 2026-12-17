@@ -5,7 +5,7 @@ namespace Gitstar.Desktop;
 
 public partial class MainWindow
 {
-    private async Task PortableUpdateDialog(Card card,string package,string? extracted=null,string? previewPath=null,CancellationToken ct=default,Action<Form,CheckBox,Button>? inspect=null)
+    private async Task PortableUpdateDialog(Card card,string package,string? extracted=null,string? previewPath=null,CancellationToken ct=default,Action<Form,CheckBox,Button>? inspect=null,PendingInstallation? pending=null)
     {
         if(exit||quitting)return;
         var app=card.Update!.App;var program=card.Update.Binding.ExecutablePath.Length>0?card.Update.Binding.ExecutablePath:app.ExecutablePath;var folder=program.Length>0?Path.GetDirectoryName(program)??app.Location:app.Location;
@@ -39,6 +39,7 @@ public partial class MainWindow
                     (done,total)=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=false;progress.Value=total>0?100.0*done/total:0;status.Text=$"正在替换 {done} / {total} 个文件…";card.Transfer.Label=status.Text;}),
                     name=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=true;status.Text=$"正在等待 {name} 解除占用，解锁后将自动继续…";card.Transfer.Label=status.Text;}));
                 applied=true;plan=null;
+                if(pending!=null)MarkPackageApplied(pending);
                 var reopened=restart&&wasRunning==true&&await ReopenUpdatedProgram(prepared.Program,prepared.Program,ct);
                 await ScanMatchedAsync(ct,afterChange:true);PlanUpdates();Display();var actual=InstalledVersion.Find(installed,app.Id);
                 var verified=actual!=null&&!actual.VersionNeedsReview&&InstallerVersionRules.Compare(actual.Version,card.Update.TargetVersion,card.Release.Prerelease) is >=0;

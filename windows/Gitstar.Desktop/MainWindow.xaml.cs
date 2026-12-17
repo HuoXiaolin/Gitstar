@@ -211,6 +211,7 @@ public partial class MainWindow : Window
     }
     private void PlanUpdates()
     {
+        ReconcilePendingInstallations();
         updates=[];
         var now = DateTimeOffset.UtcNow;
         foreach (var binding in settings.Bindings.Where(binding => binding.Enabled(now)))
@@ -221,7 +222,9 @@ public partial class MainWindow : Window
             var release = SelectSoftwareRelease(binding, out var publicPageOnly);
             if (release == null || release.Tag == binding.IgnoredTag) continue;
 
-            var asset = app.Portable ? Rules.SelectAsset(release, binding) : DownloadSelectionRules.SelectInstaller(release, binding,
+            var asset = app.Portable ? ManagedUpdateRules.Recommend(new(app,binding,release,null),
+                DownloadSelectionRules.Find(settings,release.Repository,DownloadPurpose.PortableUpdate,packages),
+                System.Runtime.InteropServices.RuntimeInformation.OSArchitecture) ?? Rules.SelectAsset(release, binding) : DownloadSelectionRules.SelectInstaller(release, binding,
                 DownloadSelectionRules.Find(settings, release.Repository, DownloadPurpose.Install, packages), System.Runtime.InteropServices.RuntimeInformation.OSArchitecture);
             if (release.Id < 0)
                 publicPageOnly = app.Portable
@@ -232,7 +235,6 @@ public partial class MainWindow : Window
             if (InstallerVersionRules.Compare(target, app.Version, release.Prerelease) > 0) updates.Add(new(app, binding, release, asset) { TargetVersion = target, PublicPageOnly = publicPageOnly });
         }
         if(tray!=null){tray.Text=$"Gitstar · {updates.Count} 个软件可更新";var old=tray.Icon;tray.Icon=TrayBadge.Create(updates.Count>0);old?.Dispose();}
-        ReconcilePendingInstallations();
         foreach(var update in updates)
         {
             var state=TransferFor(update);
@@ -407,13 +409,19 @@ public partial class MainWindow : Window
                 && current.Release.Tag == release.Tag && current.Release.Assets.Contains(selection.Asset))
                 || TransferFor(card.Update!) != card.Transfer))
                 throw new IOException("关联或最新版本已变化，已保存安装包，请重新检查更新。");
-            var item = AddPendingInstallation(card,release,path);
+            var item = AddPendingInstallation(card,release,path,selection.UserSelected);
             unavailablePendingPackages.Remove(item.Id);
             pendingInstallationMessages.Remove(item.Id);
             if (selection.Managed) managedInstallation = item;
             else { model.Status="安装包已保存，可从下载待处理列表继续安装。";OpenDownloadDecisionList(); }
         }
         var purpose=DownloadSelectionRules.Purpose(install,card.Update?.App.Portable==true);var downloadedAssets=new List<Asset>();
+        void RememberVerified(Asset file)
+        {
+            if (install || batch || downloadAccount != PackagesKey) return;
+            downloadedAssets.Add(file);
+            RememberPackageSelection(release,purpose,downloadedAssets,selection.UserSelected);
+        }
         var stopDownloads=false;var savedCount=0;PendingInstallation? newInstallation=null;foreach(var asset in selection.Assets){
         Operation? fileOperation=null;var downloadTarget=PackageTarget(release,asset,selection.Root);card.Transfer.Stage("等待下载任务");
         await Execute("下载",card.Repository+" · "+asset.Name,async ct=>{
@@ -426,6 +434,7 @@ public partial class MainWindow : Window
                     if(downloadAccount!=PackagesKey)throw new OperationCanceledException("账号已变化，未创建其他账号的安装记录。");
                     if (!install && asset.Id == selection.InstallAssetId)
                     {
+                        RememberVerified(asset);
                         newInstallation = QueueRecentInstallation(previousPackage, release);
                         savedCount++;
                         state.Finish("安装包已就绪");
@@ -434,14 +443,14 @@ public partial class MainWindow : Window
                     if(install&&(!bypassPending||selection.Managed)){ReadyForInstallation(downloadTarget);return;}
                     state.Stage("处理同版本安装包");var decision=settings.SameVersionDownload;
                     if(decision==0)decision=await ConfirmDownloadAction(card.Repository+" · "+release.Tag,downloadTarget,"同版本文件已存在，新文件校验成功后才会替换。","重新下载","跳过",ct)?1:2;
-                    if(decision==2){state.Finish("已跳过下载");state.Detail=downloadTarget;operation.Results.Add("已存在同版本安装包，跳过下载和安装。");model.Status="已跳过同版本安装包："+asset.Name;return;}replaceSame=true;
+                    if(decision==2){RememberVerified(asset);state.Finish("已跳过下载");state.Detail=downloadTarget;operation.Results.Add("已存在同版本安装包，跳过下载和安装。");model.Status="已跳过同版本安装包："+asset.Name;return;}replaceSame=true;
                 }
                 // Download continuations run on the UI context; report directly to avoid queued percentages overwriting later stages.
                 var path=await WindowsServices.Download(api,release,asset,selection.Root,(a,b)=>{if(a<b && DateTime.UtcNow-progressAt<TimeSpan.FromMilliseconds(100))return;progressAt=DateTime.UtcNow;state.Downloaded(a,b);model.Status=$"正在下载 {asset.Name} · {state.Detail}";},ct,()=>{state.Stage("校验中");model.Status="正在校验安装包："+asset.Name;},token=>CanReplacePackage(release,asset,downloadTarget,token,replaceSame),forceDownload:replaceSame,targetPath:downloadTarget);
                 model.Status="安装包已保存："+path;
                 if(downloadAccount!=PackagesKey)throw new OperationCanceledException("账号已变化，文件已保存，未创建其他账号的安装记录。");
                 await RecordPackage(release,asset,path,selection.Root,ct,retainForBatch:selection.Historical);
-                downloadedAssets.Add(asset);RememberPackageSelection(release,purpose,downloadedAssets);
+                if (!install) RememberVerified(asset);
                 if (!install)
                 {
                     savedCount++;
@@ -520,6 +529,7 @@ public partial class MainWindow : Window
                 succeeded = process.ExitCode == 0;
             }
             if (settings.Account != account || exit || quitting) return;
+            if (succeeded) MarkPackageApplied(item);
             var verified = await RecheckInstaller(item, account, state, ct);
             if (settings.Account != account || exit || quitting) return;
             if (verified != null)

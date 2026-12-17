@@ -9,11 +9,17 @@ public partial class MainWindow
     private Func<string,CancellationToken,Task>? newInstallLaunchSmoke;
     private PendingInstallation QueueRecentInstallation(DownloadedPackage package, Release? release = null)
     {
-        var existing=pendingInstallations.FirstOrDefault(item=>item.Package.Path.Equals(package.Path,StringComparison.OrdinalIgnoreCase)&&item.Package.Sha256.Equals(package.Sha256,StringComparison.OrdinalIgnoreCase));if(existing!=null)return existing;
+        var existing=pendingInstallations.FirstOrDefault(item=>item.Package.Path.Equals(package.Path,StringComparison.OrdinalIgnoreCase)&&item.Package.Sha256.Equals(package.Sha256,StringComparison.OrdinalIgnoreCase));if(existing!=null)
+        {
+            var selected = existing with {UserSelected=true};
+            pendingInstallations[pendingInstallations.IndexOf(existing)] = selected;
+            SavePendingInstallations();
+            return selected;
+        }
         var targets=settings.Bindings.Where(binding=>binding.Repository.Equals(package.Repository,StringComparison.OrdinalIgnoreCase)&&package.Tag.StartsWith(binding.TagPrefix,StringComparison.Ordinal)&&(binding.AssetPattern.Length==0||package.AssetName.Contains(binding.AssetPattern,StringComparison.OrdinalIgnoreCase))).Select(binding=>(Binding:binding,App:InstalledVersion.Find(installed,binding.AppId))).Where(item=>item.App!=null).ToArray();
         release ??= FindPackageRelease(package);
         var entry = targets.Length == 1 ? PendingInstallationRules.Create(package, targets[0].App!, targets[0].Binding, release) : NewInstallationRules.Create(package, release);
-        entry = ResolvePendingTarget(entry);
+        entry = ResolvePendingTarget(entry) with {UserSelected=true};
         PendingInstallationRules.Upsert(pendingInstallations,entry);SavePendingInstallations();RefreshPendingInstallationRows();UpdatePendingDownloadBadge();return entry;
     }
     private void ReconcileNewInstallations(List<InstalledApp> detected)
@@ -25,7 +31,7 @@ public partial class MainWindow
             var binding=NewInstallationRules.Bind(settings,item,detected);if(binding==null)continue;
             var app=InstalledVersion.Find(detected,binding.AppId);if(app==null)continue;
             // Persist the association before removing its durable retry entry.
-            store.Set("settings",settings);
+            CommitInstalledChoice(item);
             pendingInstallations.RemoveAll(entry=>entry.Id==item.Id);pendingInstallationMessages.Remove(item.Id);removed=true;
             var state=TransferFor(PendingRelease(item),true);state.Finish("已安装并关联");state.Detail=app.Name+" · "+app.Version+" · "+app.ExecutablePath;model.Status="已自动关联 "+app.Name+" → "+binding.Repository;
             currentOperation.Value?.Results.Add("成功 · 自动关联 "+app.Name+" · "+app.ExecutablePath);

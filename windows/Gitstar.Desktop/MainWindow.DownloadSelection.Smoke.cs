@@ -38,11 +38,23 @@ public partial class MainWindow
         api.Dispose();var transport=new BulkSmokeTransport(bytes);api=new(settings,transport);
         var saved=await WindowsServices.Download(api,selected.Release,selected.Asset,selected.Root,(_,_)=>{},CancellationToken.None);
         await RecordPackage(selected.Release,selected.Asset,saved,selected.Root,CancellationToken.None);
-        RememberPackageSelection(selected.Release,DownloadPurpose.PortableUpdate,selected.Assets);
+        Require(selected.UserSelected,"Changing the recommended format should count as a manual default");
+        var card = CardFor(first,true);
+        settings.Bindings = [card.Update!.Binding];
+        installedFresh = true;
+        installed = [app with {VersionSource="程序产品版本"}];
+        var pending = AddPendingInstallation(card,first,saved,selected.UserSelected);
+        Require(DownloadSelectionRules.Find(settings,first.Repository,DownloadPurpose.PortableUpdate,packages)==null,"Download alone changed update preference");
+        MarkPackageApplied(pending);
+        LoadPendingInstallations();
+        ReconcilePendingInstallations();
+        Require(settings.DownloadSelections.Count==0,"Unverified replacement changed update preference");
+        installed = [installed.Single() with {Version="0.1.100"}];
+        ReconcilePendingInstallations();
         // Re-read persisted data instead of relying on the current object instance.
         settings.DownloadSelections=store.Get("settings",new Settings()).DownloadSelections;
         var persisted=settings.DownloadSelections.Single();
-        Require(persisted.FileNames.SequenceEqual(new[]{gui.Name}),"Successful download did not persist the selected GUI file");
+        Require(persisted.UserSelected && persisted.FileNames.SequenceEqual(new[]{gui.Name}),"Successful download did not persist the selected GUI file");
 
         var next=first with{Id=2,Tag="v0.1.200"};
         await Pick(next,true,(form,choices,download)=>{

@@ -4,27 +4,33 @@ using System.Text.RegularExpressions;
 namespace Gitstar.Core;
 
 public enum DownloadPurpose { Save, Install, PortableUpdate }
-public record DownloadSelectionPreference(string Repository,DownloadPurpose Purpose,string Tag,List<string> FileNames);
+public record DownloadSelectionPreference(string Repository,DownloadPurpose Purpose,string Tag,List<string> FileNames)
+{
+    public bool UserSelected { get; init; }
+}
 
 public static class DownloadSelectionRules
 {
     public static DownloadPurpose Purpose(bool install,bool portable) => !install?DownloadPurpose.Save:portable?DownloadPurpose.PortableUpdate:DownloadPurpose.Install;
 
-    public static void Remember(Settings settings,Release release,DownloadPurpose purpose,IEnumerable<Asset> downloaded)
+    public static void Remember(Settings settings,Release release,DownloadPurpose purpose,IEnumerable<Asset> downloaded,bool userSelected=false)
     {
         var names=downloaded.Where(asset=>asset.Size>0).Select(asset=>asset.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if(names.Count==0)return;
+        // A temporary fallback or an unattended batch must not replace a manual choice.
+        if (!userSelected && purpose != DownloadPurpose.Save && settings.DownloadSelections.Any(item =>
+            item.UserSelected && item.Purpose == purpose && item.Repository.Equals(release.Repository,StringComparison.OrdinalIgnoreCase))) return;
         settings.DownloadSelections.RemoveAll(item=>item.Purpose==purpose&&item.Repository.Equals(release.Repository,StringComparison.OrdinalIgnoreCase));
-        settings.DownloadSelections.Add(new(release.Repository,purpose,release.Tag,names));
+        settings.DownloadSelections.Add(new(release.Repository,purpose,release.Tag,names){UserSelected=userSelected});
     }
 
-    // Only successful downloads become preferences. The source file may later be cleaned up or moved.
+    // Saved files and verified installations have independent preferences, even after cleanup.
     public static DownloadSelectionPreference? Find(Settings settings,string repository,DownloadPurpose purpose,IEnumerable<DownloadedPackage> history)
     {
         var saved=settings.DownloadSelections.LastOrDefault(item=>item.Purpose==purpose&&item.Repository.Equals(repository,StringComparison.OrdinalIgnoreCase));
         if(saved!=null)return saved;
         // Older versions kept insertion-ordered package records, but had no explicit picker preference.
-        var previous=history.LastOrDefault(item=>!item.RetainForBatch&&item.Repository.Equals(repository,StringComparison.OrdinalIgnoreCase));
+        var previous=history.LastOrDefault(item=>!item.SeparateSelection&&!item.RetainForBatch&&item.Repository.Equals(repository,StringComparison.OrdinalIgnoreCase));
         return previous==null?null:new(repository,purpose,previous.Tag,[previous.AssetName]);
     }
 
@@ -35,6 +41,7 @@ public static class DownloadSelectionRules
             && PackagePreference.CanRecommend(asset, host)
             && (binding.AssetPattern.Length == 0 || asset.Name.Contains(binding.AssetPattern, StringComparison.OrdinalIgnoreCase))).ToList();
 
+        if (ManualVariant(release, candidates, previous, DownloadPurpose.Install) is {} selected) return selected;
         if (previous is { Purpose: DownloadPurpose.Install }
             && Match(release with { Assets = candidates }, previous, host).FirstOrDefault() is { } remembered)
         {
@@ -48,6 +55,27 @@ public static class DownloadSelectionRules
         }
 
         return PackagePreference.Select(InstallerVersionRules.Recommended(release, candidates, tagPrefix: binding.TagPrefix, host64Bit: host64Bit), host);
+    }
+
+    internal static Asset? ManualVariant(Release release, IEnumerable<Asset> candidates,
+        DownloadSelectionPreference? previous, DownloadPurpose purpose)
+    {
+        if (previous is not { UserSelected:true, FileNames.Count:1 } || previous.Purpose != purpose ||
+            !previous.Repository.Equals(release.Repository,StringComparison.OrdinalIgnoreCase)) return null;
+        var name = previous.FileNames[0];
+        var variants = candidates.Where(asset => asset.Size > 0 && VariantKey(asset.Name) == VariantKey(name)).ToList();
+        return variants.FirstOrDefault(asset => asset.Name.Equals(name,StringComparison.OrdinalIgnoreCase))
+            ?? (variants.Count == 1 ? variants[0] : null);
+    }
+
+    // Preserve the distribution channel and edition, ignoring only changing version/build numbers.
+    private static string VariantKey(string file)
+    {
+        var value = file.ToLowerInvariant().Replace("x86_64","x64").Replace("x86-64","x64")
+            .Replace("amd64","x64").Replace("aarch64","arm64");
+        value = Regex.Replace(value, @"(?<![a-z0-9])v?\d+(?:\.\d+){1,3}(?![a-z0-9])", "");
+        value = Regex.Replace(value, @"(?<![a-z0-9])(alpha|beta|preview|rc|pre|nightly|dev|canary|snapshot)(?:[._-]?\d+)*(?![a-z0-9])", "$1");
+        return Regex.Replace(value, @"[._\- ]+","-").Trim('-');
     }
 
     public static List<Asset> Match(Release release,DownloadSelectionPreference? previous,Architecture host,string pattern="")

@@ -35,10 +35,27 @@ public partial class MainWindow
         UpdatePendingDownloadBadge();
     }
 
-    private PendingInstallation AddPendingInstallation(Card card,Release release,string path)
+    private void MarkPackageApplied(PendingInstallation item)
+    {
+        var index = pendingInstallations.FindIndex(p => p.Id == item.Id && p.Package == item.Package);
+        if (index < 0) return;
+        pendingInstallations[index] = pendingInstallations[index] with { Applied = true };
+        SavePendingInstallations();
+    }
+
+    private void CommitInstalledChoice(PendingInstallation item)
+    {
+        var package = item.Package;
+        var purpose = DownloadSelectionRules.Purpose(true,item.App.Portable);
+        DownloadSelectionRules.Remember(settings,PendingRelease(item),purpose,
+            [new Asset(0,package.AssetName,package.Size,"",null)],item.UserSelected);
+        store.Set("settings",settings);
+    }
+
+    private PendingInstallation AddPendingInstallation(Card card,Release release,string path,bool userSelected=false)
     {
         var package=packages.Single(item=>item.Path.Equals(path,StringComparison.OrdinalIgnoreCase));
-        var pending = ResolvePendingTarget(PendingInstallationRules.Create(package, card.Update!.App, card.Update.Binding, release));
+        var pending = ResolvePendingTarget(PendingInstallationRules.Create(package, card.Update!.App, card.Update.Binding, release)) with {UserSelected=userSelected};
         PendingInstallationRules.Upsert(pendingInstallations,pending);SavePendingInstallations();
         var saved=pendingInstallations.Last(item=>item.Package.Path.Equals(path,StringComparison.OrdinalIgnoreCase)&&PendingInstallationRules.SameContext(item,pending));
         card.Transfer.Finish("继续安装");card.Transfer.Detail=path;
@@ -58,7 +75,11 @@ public partial class MainWindow
             var superseded = fresh != null && (checkStarted == null || item.Added <= checkStarted)
                 && (!latestOnly || (!item.Package.Prerelease && GitHubClient.UsesStandardRelease(item.Binding)))
                 && item.Package.Repository.Equals(checkedRepository, StringComparison.OrdinalIgnoreCase) && PendingInstallationRules.Superseded(item, fresh);
-            if (PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh) || superseded)
+            var confirmed = PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh);
+            if (confirmed && item.Applied && PendingInstallationRules.CurrentApp(item,settings.Bindings,installed) is {} detected &&
+                InstallerVersionRules.Compare(detected.Version,item.TargetVersion,item.Package.Prerelease) == 0)
+                CommitInstalledChoice(item);
+            if (confirmed || superseded)
             {
                 pendingInstallations.RemoveAt(index);
                 removed.Add(item);
@@ -172,7 +193,7 @@ public partial class MainWindow
                     }
                 }else if(PortableUpdateRules.ReplaceFiles(card.Update!.App,package)){
                     string? extracted=null;if(package.EndsWith(".zip",StringComparison.OrdinalIgnoreCase))extracted=await Task.Run(()=>WindowsServices.ExtractPortable(package),ct);
-                    state.Finish("替换后核对版本",true);await PortableUpdateDialog(card,package,extracted,ct:ct);
+                    state.Finish("替换后核对版本",true);await PortableUpdateDialog(card,package,extracted,ct:ct,pending:item);
                 }else{
                     await RunBoundInstaller(card, settings.Account, ct, item);
                 }

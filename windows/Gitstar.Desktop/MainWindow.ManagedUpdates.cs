@@ -107,6 +107,7 @@ public partial class MainWindow
         var result = await PortableProcessControl.ReplaceWhenReleased(plan, keepBackup, false, ct,
             (done, total) => Dispatcher.Invoke(() => state.Label = $"正在替换 {done}/{total}"),
             name => Dispatcher.Invoke(() => state.Label = $"等待 {name} 解除占用"));
+        MarkPackageApplied(item);
         if (result.Backup != null) currentOperation.Value?.Results.Add("备份：" + result.Backup);
         if (reopen.Length > 0) await ReopenUpdatedProgram(program, plan.Program, ct);
         await ScanMatchedAsync(ct, afterChange:true);

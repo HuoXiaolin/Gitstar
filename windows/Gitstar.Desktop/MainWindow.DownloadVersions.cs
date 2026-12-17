@@ -11,12 +11,13 @@ public partial class MainWindow
         public string? SourcePath { get; init; }
         public Asset Asset=>Assets[0];
         public long? InstallAssetId { get; init; }
+        public bool UserSelected {get;init;}
         public bool Managed { get; init; }
         public bool Backup { get; init; }
     }
-    private void RememberPackageSelection(Release release,DownloadPurpose purpose,IEnumerable<Asset> downloaded)
+    private void RememberPackageSelection(Release release,DownloadPurpose purpose,IEnumerable<Asset> downloaded,bool userSelected=false)
     {
-        DownloadSelectionRules.Remember(settings,release,purpose,downloaded);Save();
+        DownloadSelectionRules.Remember(settings,release,purpose,downloaded,userSelected);Save();
     }
     private Task<PackageSelection?> ChoosePackage(Card card,string? previewPath=null)=>ChoosePackage(card,(page,ct)=>api.DownloadVersions(card.Repository,page,ct),ct=>api.LatestDownloadVersion(card.Repository,ct),(id,ct)=>api.DownloadVersionById(card.Repository,id,ct),previewPath);
     private async Task<PackageSelection?> ChoosePackage(Card card,Func<int,CancellationToken,Task<GitHubClient.DownloadVersionPage>> readPage,Func<CancellationToken,Task<Release?>> readLatest,Func<long,CancellationToken,Task<Release?>> readVersion,string? previewPath,Action<Form,ComboBox,ListBox,Button,Button>? inspect=null)
@@ -44,7 +45,7 @@ public partial class MainWindow
         f.Fields.Children.Add(choices);
         if(!install){selectAll=new CheckBox{Content="全选当前版本文件",IsThreeState=true,Margin=new Thickness(0,0,0,10)};selectAll.Click+=(_,_)=>{if(selectingAll)return;if(choices.SelectedItems.Count==choices.Items.Count)choices.UnselectAll();else choices.SelectAll();};f.Fields.Children.Add(selectAll);}
         var folder=f.Text("保存目录",settings.DownloadFolder);
-        List<Release> ordered=[];List<Asset> assets=[];var filling=false;var fillingAssets=false;var loading=false;var nextPage=1;var hasMore=true;var chosenAssets=new Dictionary<long,HashSet<long>>();Button download=null!;
+        List<Release> ordered=[];List<Asset> assets=[];var filling=false;var fillingAssets=false;var loading=false;var nextPage=1;var hasMore=true;var initialAssets=new Dictionary<long,HashSet<long>>();var chosenAssets=new Dictionary<long,HashSet<long>>();Button download=null!;
         CheckBox? installAfter=null;ComboBox? installFile=null;var installChoices=new List<Asset>();
         if(!install){installAfter=f.Check("下载后安装，并自动关联到本机软件管理");installAfter.Name="InstallAfterDownload";f.RegisterName(installAfter.Name,installAfter);installAfter.ToolTip="可选择一个 Windows EXE/MSI。安装后核对实际路径与版本；无法唯一识别时保留待确认入口。";installFile=f.Select("用于安装的文件（其他所选文件只保存）",[]);installFile.Name="InstallAfterDownloadFile";f.RegisterName(installFile.Name,installFile);var installLabel=(FrameworkElement)f.Fields.Children[f.Fields.Children.Count-2];f.Fields.Children.Remove(installAfter);f.Fields.Children.Remove(installLabel);f.Fields.Children.Remove(installFile);selectionBox.Child=null;var summary=new StackPanel();summary.Children.Add(selectionRow);installAfter.Margin=new Thickness(0,8,0,0);summary.Children.Add(installAfter);summary.Children.Add(installLabel);installFile.Margin=new Thickness(0,5,0,0);summary.Children.Add(installFile);selectionBox.Child=summary;installFile.Visibility=installLabel.Visibility=Visibility.Collapsed;installAfter.Checked+=(_,_)=>RefreshInstallChoice();installAfter.Unchecked+=(_,_)=>RefreshInstallChoice();}
         CheckBox? manage = null, backup = null;
@@ -92,7 +93,7 @@ public partial class MainWindow
             if (backup != null) backup.IsEnabled = enabled;
             download.Content = enabled ? (backup == null ? "下载并安装" : "下载并替换") : "开始下载";
         }
-        f.Label("优先选中本项目上次成功下载的文件类型；没有对应文件时按当前电脑推荐。可手动更改。");
+        f.Label("安装或替换成功后，下次更新优先选择同类型、同架构的新版。缺少对应文件时按当前电脑推荐。");
         f.Action("选择目录",()=>{var dialog=new OpenFolderDialog{Title="选择安装包保存目录"};if(Directory.Exists(folder.Text))dialog.InitialDirectory=folder.Text;if(dialog.ShowDialog(f)==true)folder.Text=dialog.FolderName;return Task.CompletedTask;});
         var includeSource = new CheckBox { Content = "同时下载所选版本的源码 ZIP", IsChecked = settings.DownloadSourceByDefault,
             Margin = new Thickness(0,8,0,0) };
@@ -135,7 +136,7 @@ public partial class MainWindow
             {
                 var host = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture;
                 var pattern = card.Update?.Binding.AssetPattern ?? "";
-                if (card.Update is { } target && settings.ManageLocalUpdates
+                if (card.Update is { } target && (settings.ManageLocalUpdates || target.App.Portable && preference?.UserSelected == true)
                     && ManagedUpdateRules.Recommend(target with {Release=current}, preference, host) is { } managed)
                 {
                     selection = [managed.Id];
@@ -155,6 +156,7 @@ public partial class MainWindow
                     selection = previous.Select(asset => asset.Id).ToHashSet();
                 }
             }
+            initialAssets.TryAdd(current.Id,selection.ToHashSet());
             choices.SelectedIndex = assets.FindIndex(asset => selection.Contains(asset.Id));
             if (!install)
                 foreach (var i in Enumerable.Range(0, assets.Count).Where(i => selection.Contains(assets[i].Id)))
@@ -202,6 +204,7 @@ public partial class MainWindow
             settings.DownloadFolder=root;Save();f.Tag=new PackageSelection(current,selected,root,!install&&current.Id!=latest?.Id)
             {
                 SourcePath = includeSource.IsChecked == true ? SourceArchive.Target(root,current,!settings.KeepLatestSource || !install && current.Id != latest?.Id) : null,
+                UserSelected = !initialAssets[current.Id].SetEquals(selected.Select(a=>a.Id)),
                 InstallAssetId = installId,
                 Managed = manage is { IsEnabled: true, IsChecked: true } || installId != null && settings.ManageLocalUpdates,
                 Backup = backup is { IsEnabled: true, IsChecked: true }

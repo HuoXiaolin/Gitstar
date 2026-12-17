@@ -24,6 +24,11 @@ public static class ManagedUpdateRules
         var release = update.Release;
         var eligible = release.Assets.Where(asset => Supported(asset, portable, host)
             && (binding.AssetPattern.Length == 0 || asset.Name.Contains(binding.AssetPattern, StringComparison.OrdinalIgnoreCase)));
+        if (DownloadSelectionRules.ManualVariant(release, eligible, previous,
+            portable ? DownloadPurpose.PortableUpdate : DownloadPurpose.Install) is {} manual) return manual;
+        if (!portable && previous is { Purpose: DownloadPurpose.Install } &&
+            DownloadSelectionRules.Match(release with { Assets = eligible.ToList() }, previous, host).Count == 1)
+            return DownloadSelectionRules.SelectInstaller(release with { Assets = eligible.ToList() }, binding, previous, host);
         var candidates = InstallerVersionRules.Recommended(release, eligible, binding.AssetPattern, binding.TagPrefix);
         var remembered = DownloadSelectionRules.Match(release with { Assets = candidates }, previous, host, binding.AssetPattern);
         if (remembered.Count == 1) return remembered[0];

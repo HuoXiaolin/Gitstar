@@ -2,6 +2,8 @@ namespace Gitstar.Core;
 
 public record PendingInstallation(string Id,DownloadedPackage Package,InstalledApp App,Binding Binding,string TargetVersion,DateTimeOffset Added)
 {
+    public bool UserSelected {get;init;}
+    public bool Applied {get;init;}
     public NewInstallationState? NewInstall {get;init;}
 }
 
@@ -28,7 +30,7 @@ public static class PendingInstallationRules
     {
         var previous=items.FirstOrDefault(item=>SameContext(item,entry)&&item.Package.Path.Equals(entry.Package.Path,StringComparison.OrdinalIgnoreCase)&&PackageRules.SameVersion(item.Package,
             new(entry.Package.ReleaseId,entry.Package.Repository,entry.Package.Tag,"","",entry.Package.Prerelease,entry.Package.Published,"",[]),new(0,entry.Package.AssetName,entry.Package.Size,"","")));
-        if(previous!=null)entry=entry with{Id=previous.Id,Added=previous.Added};
+        if(previous!=null)entry=entry with{Id=previous.Id,Added=previous.Added,UserSelected=entry.UserSelected || previous.UserSelected && previous.Package.Sha256==entry.Package.Sha256};
         items.RemoveAll(item=>item.Id==entry.Id||SameContext(item,entry)&&InstallerVersionRules.Compare(entry.TargetVersion,item.TargetVersion,entry.Package.Prerelease,item.Package.Prerelease)>0);
         items.Add(entry);
     }

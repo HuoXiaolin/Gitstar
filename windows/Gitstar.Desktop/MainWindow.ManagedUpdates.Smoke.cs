@@ -107,6 +107,8 @@ public partial class MainWindow
         managedRunningSmoke = _ => { failedClose = true; throw new IOException("测试软件未退出"); };
         await RunManagedBatch([PrepareJob(remaining)], settings.DownloadFolder, false);
         var failed = pendingInstallations.Single();
+        if (settings.DownloadSelections.Any(p=>p.Repository == failed.Package.Repository))
+            throw new IOException("Failed install changed the update preference");
         var retryable = failedClose && launches == 1 && restarts.Count == 1 && File.Exists(failed.Package.Path)
             && pendingInstallationMessages[failed.Id] == "测试软件未退出" && !remaining.Transfer.Active;
         var retryRequests = transport.Requests;
@@ -119,7 +121,8 @@ public partial class MainWindow
             var start = form.Buttons.Children.OfType<Button>().Single(b=>Equals(b.Content, "开始更新"));
             start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         });
-        var retried = transport.Requests == retryRequests && launches == 2 && restarts.Count == 1
+        var retried = store.Get("settings",new Settings()).DownloadSelections.Any(p=>p.Repository == failed.Package.Repository &&
+            p.Purpose == DownloadPurpose.Install && p.FileNames.Single() == failed.Package.AssetName) && transport.Requests == retryRequests && launches == 2 && restarts.Count == 1
             && pendingInstallations.Count == 0 && model.Cards.Count == 0;
 
         var runningPortable = Fixture("RunningPortable", true);

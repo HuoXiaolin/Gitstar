@@ -26,7 +26,7 @@ public partial class MainWindow
         if(path.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)){try{var platform=WindowsServices.MsiPlatform(path).Split(';')[0].Trim().ToLowerInvariant();family="windows/"+(platform=="intel"?"x86":platform);}catch(IOException){}}
         var size=asset.SizeIsApproximate?new FileInfo(path).Length:asset.Size;
         var package = new DownloadedPackage(release.Repository,release.Id,release.Tag,release.Prerelease,release.Published,
-            asset.Name,Path.GetFullPath(path),Path.GetFullPath(root),size,digest,family){RetainForBatch=retainForBatch,DownloadedAt=DateTimeOffset.Now};
+            asset.Name,Path.GetFullPath(path),Path.GetFullPath(root),size,digest,family){SeparateSelection=true,RetainForBatch=retainForBatch,DownloadedAt=DateTimeOffset.Now};
         var build = !retainForBatch && InstallerBuild.CanInspect(package)
             ? await Task.Run(() => ManagedPackageFiles.ReadBuild(package,asset.Id,ct),ct) : null;
         ct.ThrowIfCancellationRequested();
