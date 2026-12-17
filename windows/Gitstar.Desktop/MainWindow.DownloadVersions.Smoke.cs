@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Media;
@@ -8,6 +8,20 @@ namespace Gitstar.Desktop;
 
 public partial class MainWindow
 {
+    private sealed class SourceRedirectFixture : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri?.Host == "api.github.com" && request.Headers.Authorization?.Parameter == "fixture"
+                && request.RequestUri.AbsolutePath.EndsWith("/zipball/refs/tags/team/v1"))
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Found)
+                    { Headers = { Location = new Uri("https://codeload.github.com/example/editor/zip/team/v1") } });
+            if (request.RequestUri?.Host != "codeload.github.com" || request.Headers.Authorization != null)
+                throw new IOException("源码重定向异常");
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK));
+        }
+    }
+
     private async Task DownloadVersionsSmoke(string path)
     {
         var bytes=Encoding.UTF8.GetBytes("historical-installer-fixture");var digest="sha256:"+Convert.ToHexString(SHA256.HashData(bytes));var now=DateTimeOffset.UtcNow;settings.DownloadFolder=Path.Combine(store.Root,"version-downloads");settings.KeepLatestPackages=true;ChannelFilter.SelectedIndex=0;
@@ -34,7 +48,75 @@ public partial class MainWindow
         var newer=new DownloadedPackage(current.Repository,current.Id,current.Tag,false,current.Published,current.Assets[0].Name,"fixture","fixture",bytes.Length,digest,"windows/x64");
         var protectedHistory=recorded.RetainForBatch&&!PackageRules.Outdated([recorded,newer]).Contains(recorded);var flat=!Directory.EnumerateDirectories(selection.Root).Any();var originalName=Path.GetFileName(saved)==selection.Asset.Name;
         var multi=selection.Assets.Count==2&&packages.Count==2&&File.ReadAllBytes(Path.Combine(selection.Root,"languages.json")).SequenceEqual(bytes);
-        var report=new{IndependentSelectionSummary=independentSummary,MultipleSelectionSummary=multipleSummary,MultipleFilesSavedAndVerified=multi,LatestDefault=defaults,NativeInstallerDefault=defaults,ManualOverrideAvailable=manual,VersionChangesPackages=linked,LoadMorePreservesSelection=kept,Pages=pages,SelectedVersionRecordedAndVerified=rightVersion,HistoricalPackageProtected=protectedHistory,FlatDirectory=flat,OriginalAttachmentName=originalName,DownloadSelections=requests};
+        var empty = current with { Repository = "HuoXiaolin/PureRDP", Assets = [] };
+        using (var client = new GitHubClient(settings,new SourceRedirectFixture()) { Token = "fixture" })
+        using (var response = await client.OpenSource(empty with {Tag="team/v1"},CancellationToken.None))
+            response.EnsureSuccessStatusCode();
+        var ranked = RankingDownloadCard("example/no-releases");
+        var head = await ChoosePackage(ranked, (_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(0,[])),
+            _=>Task.FromResult<Release?>(null), (_,_)=>throw new IOException("Unexpected release request"), null,
+            (form,_,_,_,download) => {
+                if (!download.IsEnabled && form.FindName("DownloadSource") is System.Windows.Controls.Button { IsEnabled:true } source)
+                    source.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                else form.Close();
+            });
+        if (head?.SourcePath == null || !head.SourcePath.EndsWith("example_no-releases@HEAD.zip"))
+            throw new IOException("排行榜默认分支下载异常");
+        var sourceChoice = await ChoosePackage(new Card { Release = empty },
+            (_,_) => Task.FromResult(new GitHubClient.DownloadVersionPage(1,[empty])),
+            _ => Task.FromResult<Release?>(empty), (_,_) => Task.FromResult<Release?>(null), null,
+            (form,_,_,_,download) => {
+                if (form.FindName("DownloadSource") is System.Windows.Controls.Button { IsEnabled: true } source && !download.IsEnabled)
+                    source.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                else form.Close();
+            });
+        if (selection.SourcePath != SourceArchive.Target(selection.Root,previous,true)) throw new IOException("默认同时下载源码异常");
+        settings.DownloadSourceByDefault = false;
+        var noSource = await ChoosePackage(RankingDownloadCard(current.Repository), (_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(1,[current])),
+            _=>Task.FromResult<Release?>(current), (_,_)=>Task.FromResult<Release?>(null), null,
+            (form,_,_,_,download) => {
+                if (form.FindName("IncludeSource") is System.Windows.Controls.CheckBox { IsChecked: false })
+                    download.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                else form.Close();
+            });
+        if (noSource == null || noSource.SourcePath != null) throw new IOException("关闭源码下载异常");
+        var zipPath = Path.Combine(store.Root,"Gitstar_Source","HuoXiaolin_PureRDP.zip");
+        if (sourceChoice?.SourcePath != zipPath || sourceChoice.Assets.Count != 0 || !new Settings().KeepLatestSource
+            || SourceArchive.Target(settings.DownloadFolder,empty,true) == zipPath) throw new IOException("源码选择异常");
+        async Task Archive(Release item, string text)
+        {
+            using var stream = new MemoryStream();
+            if (text != "bad")
+            {
+                using var zip = new System.IO.Compression.ZipArchive(stream,System.IO.Compression.ZipArchiveMode.Create,true);
+                using var writer = new StreamWriter(zip.CreateEntry("example/README.md").Open());
+                writer.Write(text);
+            }
+            using var fake = new GitHubClient(settings,new BulkSmokeTransport(stream.ToArray()));
+            await SourceArchive.Save(fake,store,item,zipPath,(_,_)=>{},()=>{},CancellationToken.None);
+        }
+        async Task Reject(Release item,string text)
+        {
+            var before = File.ReadAllBytes(zipPath);
+            try { await Archive(item,text); }
+            catch (Exception e) when (e is IOException or InvalidDataException)
+            {
+                if (before.SequenceEqual(File.ReadAllBytes(zipPath))) return;
+            }
+            throw new IOException("源码保护异常");
+        }
+        await Archive(empty,"first");
+        var next = empty with {Tag="v4.0.0"};
+        await Reject(next,"bad");
+        await Archive(next,"new");
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(zipPath))
+        using (var reader = new StreamReader(zip.Entries.Single().Open()))
+            if (reader.ReadToEnd() != "new") throw new IOException("源码更新异常");
+        await Reject(empty,"downgrade");
+        File.AppendAllText(zipPath,"local change");
+        await Reject(next,"changed");
+        if (Directory.GetFiles(Path.GetDirectoryName(zipPath)!).Length != 1) throw new IOException("源码文件残留");
+        var report=new{SourceDownloadVerified=true,DefaultAndDisabledVerified=true,IndependentSelectionSummary=independentSummary,MultipleSelectionSummary=multipleSummary,MultipleFilesSavedAndVerified=multi,LatestDefault=defaults,NativeInstallerDefault=defaults,ManualOverrideAvailable=manual,VersionChangesPackages=linked,LoadMorePreservesSelection=kept,Pages=pages,SelectedVersionRecordedAndVerified=rightVersion,HistoricalPackageProtected=protectedHistory,FlatDirectory=flat,OriginalAttachmentName=originalName,DownloadSelections=requests};
         File.WriteAllText(Path.ChangeExtension(path,".download-versions.json"),JsonSerializer.Serialize(report));
         if(!independentSummary||!multipleSummary||!multi||!defaults||!manual||!linked||!kept||!rightVersion||!protectedHistory||!flat||!originalName||!pages.SequenceEqual(new[]{1,2}))throw new IOException("Download version selection regression");
     }

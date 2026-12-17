@@ -1,4 +1,4 @@
-﻿<Window x:Class="Gitstar.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Gitstar.Desktop" Title="Gitstar" Width="1180" Height="760" MinWidth="940" MinHeight="520" WindowStartupLocation="Manual" Background="{DynamicResource Background}" Icon="Assets/Gitstar.ico" FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI" Foreground="{DynamicResource Ink}" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+<Window x:Class="Gitstar.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Gitstar.Desktop" Title="Gitstar" Width="1180" Height="760" MinWidth="940" MinHeight="520" WindowStartupLocation="Manual" Background="{DynamicResource Background}" Icon="Assets/Gitstar.ico" FontFamily="Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI" Foreground="{DynamicResource Ink}" UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
@@ -286,7 +286,7 @@
           <Button Content="退出选择" Click="ExitSelection_Click" Padding="12,6" />
         </StackPanel>
         <Grid>
-          <ListBox ItemsSource="{Binding Cards}" BorderThickness="0" Background="Transparent" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
+          <ListBox x:Name="ReleaseList" ItemsSource="{Binding Cards}" BorderThickness="0" Background="Transparent" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
             <ListBox.ItemContainerStyle>
               <Style TargetType="ListBoxItem">
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -330,7 +330,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                       </Grid.RowDefinitions>
-                      <local:OwnerAvatar Grid.RowSpan="3" Repository="{Binding Repository}" VerticalAlignment="Top" HorizontalAlignment="Left" />
+                      <local:OwnerAvatar x:Name="CardAvatar" Grid.RowSpan="3" Repository="{Binding Repository}" VerticalAlignment="Top" HorizontalAlignment="Left" />
                       <TextBlock Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,38,0" />
                       <Button Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Top" Tag="{Binding}" Click="SpecialFollow_Click" Style="{StaticResource SpecialFollowButton}" AutomationProperties.AutomationId="SpecialFollowButton">
                         <Path Data="M12,21 C10,19 2,13 2,7.5 C2,2 9,0 12,5 C15,0 22,2 22,7.5 C22,13 14,19 12,21 Z" Width="17" Height="17" Stretch="Uniform" Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6" StrokeLineJoin="Round">
@@ -342,7 +342,7 @@
                           <ColumnDefinition />
                           <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <DockPanel HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <DockPanel x:Name="CardAddress" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,12,0">
                           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
                             <Button Tag="{Binding}" Click="CopyProjectAddress_Click" ToolTip="复制项目地址" AutomationProperties.Name="复制项目地址" Style="{StaticResource ProjectAddressButton}">
                               <Path Data="M 5,2 L 14,2 L 14,11 M 2,5 L 11,5 L 11,14 L 2,14 Z" Stroke="{Binding Foreground,RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" StrokeLineJoin="Round" Stretch="Uniform" Width="13" Height="13" />
@@ -398,7 +398,7 @@
                         </TextBlock>
                       </StackPanel>
                       <StackPanel Grid.Row="2" Grid.Column="2" VerticalAlignment="Center" Width="142">
-                        <Button Tag="{Binding}" Click="Download_Click" Background="{Binding Accent}" Foreground="White" BorderThickness="0" Margin="0,0,0,8" ToolTip="{Binding Transfer.Detail}" ToolTipService.ShowOnDisabled="True">
+                        <Button x:Name="CardDownload" Tag="{Binding}" Click="Download_Click" Foreground="White" BorderThickness="0" Margin="0,0,0,8" ToolTip="{Binding Transfer.Detail}" ToolTipService.ShowOnDisabled="True">
                           <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                               <Style.Triggers>
@@ -453,7 +453,7 @@
                             <ColumnDefinition />
                             <ColumnDefinition Width="34" />
                           </Grid.ColumnDefinitions>
-                          <Button Content="更新日志" Tag="{Binding}" Click="Notes_Click" Padding="10,6" Margin="0,0,5,0" Style="{StaticResource TertiaryButton}" />
+                          <Button x:Name="CardSecondary" Content="{Binding SecondaryAction}" IsEnabled="{Binding SecondaryEnabled}" Tag="{Binding}" Click="Notes_Click" Padding="10,6" Margin="0,0,5,0" Style="{StaticResource TertiaryButton}" />
                           <Button Content="···" Tag="{Binding}" Click="Options_Click" Grid.Column="1" Padding="0,6" Margin="0" />
                         </Grid>
                       </StackPanel>
@@ -461,6 +461,12 @@
                   </DockPanel>
                 </Border>
                 <DataTemplate.Triggers>
+                  <DataTrigger Binding="{Binding IsRanking}" Value="True">
+                    <Setter TargetName="CardDownload" Property="Background" Value="{DynamicResource Accent}" />
+                  </DataTrigger>
+                  <DataTrigger Binding="{Binding IsRanking}" Value="False">
+                    <Setter TargetName="CardDownload" Property="Background" Value="{Binding Accent}" />
+                  </DataTrigger>
                   <Trigger SourceName="ReleaseCard" Property="IsMouseOver" Value="True">
                     <Setter TargetName="ReleaseCard" Property="BorderBrush" Value="{DynamicResource Accent}" />
                   </Trigger>

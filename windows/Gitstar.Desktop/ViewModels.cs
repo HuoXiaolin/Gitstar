@@ -16,7 +16,12 @@ public sealed class Card : Observable
     public RepositoryMetadata Metadata {get;init;}=new();
     private bool selected;
     public bool IsSelected {get=>selected;set=>Set(ref selected,value);}
-    public bool CanManageStar=>Update==null;
+    public RankingEntry? Ranking {get;init;}
+    public bool IsRanking => Ranking != null;
+    public bool RankingStarred {get;init;}
+    public string SecondaryAction => IsRanking ? RankingStarred ? "★ 已 Star" : "☆ Star" : "更新日志";
+    public bool SecondaryEnabled => !RankingStarred;
+    public bool CanManageStar=>Update==null && !IsRanking;
     private TransferState? transfer;
     public TransferState Transfer {get=>transfer??=new();set=>transfer=value;}
     public Release Release { get; init; } = null!;
@@ -24,16 +29,16 @@ public sealed class Card : Observable
     public string Title => Update?.App.Name ?? Release.Repository.Split('/').Last();
     public string Repository => Release.Repository;
     public string FollowSource {get;init;}="";
-    public string Version => Update==null ? Release.Tag : $"{Update.App.Version}  →  {Update.TargetVersion}";
+    public string Version => Ranking?.Language ?? (Update==null ? Release.Tag : $"{Update.App.Version}  →  {Update.TargetVersion}");
     public string VersionEvidence=>Update==null?"":$"版本来源：{Update.App.VersionSource}\n程序：{Update.App.ExecutablePath}\n{Update.App.VersionDetails}\n登记版本：{Update.App.RegisteredVersion}";
-    public string Channel => Release.Channel;
+    public string Channel => Ranking is {} entry ? $"#{entry.Position:00}" : Release.Channel;
     public string BadgeColor => Release.Prerelease ? "#FFF1D6" : "#E9F7F1";
     public string BadgeInk => Release.Prerelease ? "#9D650B" : "#17845E";
     public DateTimeOffset? RepositoryUpdated {get;init;}
     public bool ShowRepositoryUpdated {get;init;}
     public DateTimeOffset SortTime=>ShowRepositoryUpdated?RepositoryUpdated??DateTimeOffset.MinValue:Release.Published;
-    public string Date => Release.Id<=0&&Release.Published==DateTimeOffset.MinValue?"公开发布页":ShowRepositoryUpdated?RepositoryUpdated is {} updated?$"仓库更新 {updated.ToLocalTime():yyyy-MM-dd HH:mm}":"更新时间待同步":Release.Date;
-    public string DateHint=>Release.Id<=0?"版本来自 GitHub 公开发布页。":$"发布时间：{Release.Date}\n仓库更新时间：{(RepositoryUpdated is {} updated?updated.ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"尚无缓存，点击检查更新后获取")}\n更新时间使用 GitHub 仓库的 updated_at，与版本发布时间分别记录。";
+    public string Date => Ranking is {} entry ? entry.GainedStars is {} gained ? $"本期新增 {gained:N0} Stars" : entry.Created is {} created ? $"创建于 {created.ToLocalTime():yyyy-MM-dd}" : "" : Release.Id<=0&&Release.Published==DateTimeOffset.MinValue?"公开发布页":ShowRepositoryUpdated?RepositoryUpdated is {} updated?$"仓库更新 {updated.ToLocalTime():yyyy-MM-dd HH:mm}":"更新时间待同步":Release.Date;
+    public string DateHint=>IsRanking ? Date : Release.Id<=0?"版本来自 GitHub 公开发布页。":$"发布时间：{Release.Date}\n仓库更新时间：{(RepositoryUpdated is {} updated?updated.ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"尚无缓存，点击检查更新后获取")}\n更新时间使用 GitHub 仓库的 updated_at，与版本发布时间分别记录。";
     public static IOrderedEnumerable<Card> Order(IEnumerable<Card> cards)=>cards.OrderByDescending(c=>c.SortTime).ThenByDescending(c=>c.Release.Published).ThenBy(c=>c.Repository,StringComparer.OrdinalIgnoreCase);
     internal static void Reconcile(ObservableCollection<Card> current,IReadOnlyList<Card> desired)
     {
@@ -48,8 +53,8 @@ public sealed class Card : Observable
         while(current.Count>desired.Count)current.RemoveAt(current.Count-1);
     }
     private string? summary;
-    public string Summary => summary ??= ReleasePreview.Create(Release.Body,Release.Tag);
-    public string Action => Update==null ? "保存安装包" : Update.PublicPageOnly ? "打开发布页" : Update.App.Portable?"下载便携新版":Update.Asset?.Name.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)==true ? "获取便携新版" : "下载并安装";
+    public string Summary => Ranking is {} entry ? string.IsNullOrWhiteSpace(entry.Repository.Description) ? "作者暂未填写项目介绍。" : entry.Repository.Description : summary ??= ReleasePreview.Create(Release.Body,Release.Tag);
+    public string Action => Update==null ? "安装包与源码" : Update.PublicPageOnly ? "打开发布页" : Update.App.Portable?"下载便携新版":Update.Asset?.Name.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)==true ? "获取便携新版" : "下载并安装";
     public string Accent => Update!=null ? "#168673" : "#386AC6";
 }
 public sealed class TransferState : Observable

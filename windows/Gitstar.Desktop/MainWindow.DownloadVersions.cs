@@ -8,6 +8,7 @@ public partial class MainWindow
 {
     private sealed record PackageSelection(Release Release,List<Asset> Assets,string Root,bool Historical)
     {
+        public string? SourcePath { get; init; }
         public Asset Asset=>Assets[0];
         public long? InstallAssetId { get; init; }
         public bool Managed { get; init; }
@@ -30,7 +31,7 @@ public partial class MainWindow
         f.FixedSummary(selectionBox);
         selectionBox.MouseLeftButtonUp+=(_,_)=>{var details=new Form(f,"当前选择的下载文件",700,480);details.Label(selectionText.ToolTip as string??selectionText.Text);details.Action("关闭",()=>{details.Close();return Task.CompletedTask;});details.ShowDialog();};
         using var lifetime=new CancellationTokenSource();var closed=false;f.Closed+=(_,_)=>{closed=true;ApplicationExit.Cancel(lifetime);};
-        var channel=ChannelFilter.SelectedIndex;var known=new List<Release>{card.Release};var current=card.Release;Release? latest=null;
+        var channel=card.Release.Id == -1 ? 1 : ChannelFilter.SelectedIndex;var known=card.Release.Id == -1 ? new List<Release>() : new List<Release>{card.Release};var current=card.Release;Release? latest=null;
         var version=f.Select("选择版本",[]);
         if(install)((FrameworkElement)f.Fields.Children[f.Fields.Children.Count-2]).Visibility=Visibility.Collapsed;
         f.Fields.Children.Remove(version);var versionRow=new Grid{Margin=new Thickness(0,7,0,16),Visibility=install?Visibility.Collapsed:Visibility.Visible};versionRow.ColumnDefinitions.Add(new());versionRow.ColumnDefinitions.Add(new(){Width=GridLength.Auto});version.Margin=new Thickness(0);versionRow.Children.Add(version);
@@ -93,6 +94,39 @@ public partial class MainWindow
         }
         f.Label("优先选中本项目上次成功下载的文件类型；没有对应文件时按当前电脑推荐。可手动更改。");
         f.Action("选择目录",()=>{var dialog=new OpenFolderDialog{Title="选择安装包保存目录"};if(Directory.Exists(folder.Text))dialog.InitialDirectory=folder.Text;if(dialog.ShowDialog(f)==true)folder.Text=dialog.FolderName;return Task.CompletedTask;});
+        var includeSource = new CheckBox { Content = "同时下载所选版本的源码 ZIP", IsChecked = settings.DownloadSourceByDefault,
+            Margin = new Thickness(0,8,0,0) };
+        Button? source = null;
+        void UpdateSource()
+        {
+            if (source == null) return;
+            source.IsEnabled = false;
+            includeSource.Visibility = assets.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (loading || version.SelectedIndex < 0) return;
+            try
+            {
+                var path = SourceArchive.Target(folder.Text, current, !settings.KeepLatestSource || !install && current.Id != latest?.Id);
+                includeSource.ToolTip = path;
+                source.ToolTip = $"单独下载 {current.Tag} 的源码 ZIP\n{path}";
+                source.IsEnabled = true;
+            }
+            catch (Exception ex) { source.ToolTip = ex.Message; }
+        }
+        {
+
+            ((StackPanel)selectionBox.Child).Children.Insert(1, includeSource);
+            f.RegisterName("IncludeSource", includeSource);
+            source = f.Action("仅下载源码", () => {
+                if (loading || version.SelectedIndex < 0) return Task.CompletedTask;
+                var history = !install && current.Id != latest?.Id;
+                var path = SourceArchive.Target(folder.Text, current, !settings.KeepLatestSource || history);
+                f.Tag = new PackageSelection(current, [], Path.GetFullPath(folder.Text), history) { SourcePath = path };
+                f.Close();
+                return Task.CompletedTask;
+            });
+            f.RegisterName("DownloadSource", source);
+            folder.TextChanged += (_, _) => UpdateSource();
+        }
         void RefreshInstallChoice(){if(installAfter==null||installFile==null)return;var previous=(installFile.SelectedItem as string);installChoices=choices.SelectedItems.Cast<string>().Select(item=>assets[choices.Items.IndexOf(item)]).Where(NewInstallationRules.Installable).OrderByDescending(asset=>asset.Name.EndsWith(".msi",StringComparison.OrdinalIgnoreCase)||asset.Name.Contains("setup",StringComparison.OrdinalIgnoreCase)||asset.Name.Contains("installer",StringComparison.OrdinalIgnoreCase)).ToList();installFile.ItemsSource=installChoices.Select(asset=>asset.Name).ToArray();installFile.SelectedIndex=Math.Max(0,installChoices.FindIndex(asset=>asset.Name==previous));installAfter.IsEnabled=installChoices.Count>0;if(installChoices.Count==0)installAfter.IsChecked=false;var enabled=installAfter.IsChecked==true;var visible=enabled&&installChoices.Count>1;installFile.Visibility=visible?Visibility.Visible:Visibility.Collapsed;if(installFile.Parent is Panel panel){var labelIndex=panel.Children.IndexOf(installFile)-1;if(labelIndex>=0)((FrameworkElement)panel.Children[labelIndex]).Visibility=visible?Visibility.Visible:Visibility.Collapsed;}if(download!=null)download.Content=install?"开始下载":enabled?$"下载并安装（{choices.SelectedItems.Count} 个文件）":$"下载所选文件（{choices.SelectedItems.Count}）";}
         void Assets()
         {
@@ -126,7 +160,7 @@ public partial class MainWindow
                 foreach (var i in Enumerable.Range(0, assets.Count).Where(i => selection.Contains(assets[i].Id)))
                     if (!choices.SelectedItems.Contains(choices.Items[i])) choices.SelectedItems.Add(choices.Items[i]);
             fillingAssets=false;choices.IsEnabled=assets.Count>0;download.IsEnabled=!loading&&choices.SelectedIndex>=0;
-            if(!loading)note.Text=assets.Count==0?"此版本没有可下载的安装包，请选择其他版本。":$"{current.Tag} · {current.Channel} · {current.Published.ToLocalTime():yyyy-MM-dd HH:mm}";
+            if(!loading)note.Text=current.Id == -1 ? "此项目暂无发行版，可下载默认分支源码。" : assets.Count==0?"此版本没有安装包，可单独下载源码。":$"{current.Tag} · {current.Channel} · {current.Published.ToLocalTime():yyyy-MM-dd HH:mm}";
             if(!loading&&assets.Count>0&&choices.SelectedIndex<0)note.Text="未识别出适合当前电脑的安装包，可展开列表手动选择其他文件保存。";
             SelectionState();UpdateMode();
         }
@@ -135,26 +169,27 @@ public partial class MainWindow
         choices.SelectionChanged+=(_,_)=>{if(fillingAssets)return;chosenAssets[current.Id]=choices.SelectedItems.Cast<string>().Select(item=>assets[choices.Items.IndexOf(item)].Id).ToHashSet();SelectionState();UpdateMode();};
         void Versions(long selected)
         {
-            filling=true;ordered=DownloadVersionRules.Order(known,channel);version.ItemsSource=ordered.Select(release=>$"{release.Tag}  ·  {release.Channel}"+(release.Id==latest?.Id?"  ·  最新":"")).ToArray();version.SelectedIndex=ordered.FindIndex(release=>release.Id==selected);if(version.SelectedIndex<0&&ordered.Count>0)version.SelectedIndex=0;filling=false;
-            if(version.SelectedIndex>=0)current=ordered[version.SelectedIndex];Assets();
+            filling=true;ordered=DownloadVersionRules.Order(known,channel);version.ItemsSource=ordered.Select(release=>release.Id == -1 ? "默认分支 · 仅源码" : $"{release.Tag}  ·  {release.Channel}"+(release.Id==latest?.Id?"  ·  最新":"")).ToArray();version.SelectedIndex=ordered.FindIndex(release=>release.Id==selected);if(version.SelectedIndex<0&&ordered.Count>0)version.SelectedIndex=0;filling=false;
+            if(version.SelectedIndex>=0)current=ordered[version.SelectedIndex];Assets();UpdateSource();
         }
-        version.SelectionChanged+=(_,_)=>{if(filling||version.SelectedIndex<0)return;current=ordered[version.SelectedIndex];Assets();};
+        version.SelectionChanged+=(_,_)=>{if(filling||version.SelectedIndex<0)return;current=ordered[version.SelectedIndex];Assets();UpdateSource();};
         async Task Load(bool first)
         {
-            if(loading||closed)return;loading=true;version.IsEnabled=more.IsEnabled=download.IsEnabled=false;note.Text=first?"正在读取最新版本…":"正在加载更多版本…";
+            if(loading||closed)return;loading=true;UpdateSource();version.IsEnabled=more.IsEnabled=download.IsEnabled=false;note.Text=first?"正在读取最新版本…":"正在加载更多版本…";
             try{
                 var pageTask=readPage(nextPage,lifetime.Token);var latestTask=first?readLatest(lifetime.Token):Task.FromResult<Release?>(null);await Task.WhenAll(pageTask,latestTask);if(closed)return;
                 var page=await pageTask;var remoteLatest=await latestTask;
                 if(first){known.Clear();if(remoteLatest!=null)known.Add(remoteLatest);}
                 foreach(var release in page.Versions){if(known.All(item=>item.Id!=release.Id))known.Add(release);}
                 // Keep a higher cached testing candidate outside page one only after fresh verification.
-                if(first&&known.All(item=>item.Id!=card.Release.Id)&&DownloadVersionRules.Default(known.Append(card.Release with{IsLatest=false}),channel)?.Id==card.Release.Id){var verified=await readVersion(card.Release.Id,lifetime.Token);if(closed)return;if(verified!=null)known.Add(verified);}
+                if(first&&card.Release.Id != -1&&known.All(item=>item.Id!=card.Release.Id)&&DownloadVersionRules.Default(known.Append(card.Release with{IsLatest=false}),channel)?.Id==card.Release.Id){var verified=await readVersion(card.Release.Id,lifetime.Token);if(closed)return;if(verified!=null)known.Add(verified);}
+                if (first && known.Count == 0 && card.Release.Id == -1 && page.Count < 30) known.Add(card.Release);
                 nextPage++;hasMore=page.Count==30;latest=DownloadVersionRules.Default(known,channel);var selected=first?latest?.Id??known.FirstOrDefault()?.Id??0:current.Id;
                 loading=false;Versions(selected);note.Text=ordered.Count==0?"没有可下载的已发布版本。":note.Text;
                 more.Content="加载更多版本";if(inspect!=null)_=f.Dispatcher.BeginInvoke(()=>inspect(f,version,choices,more,download));
             }catch(OperationCanceledException)when(lifetime.IsCancellationRequested){}
             catch(Exception ex){if(closed)return;loading=false;Versions(current.Id);note.Text="版本读取未完成，可重试："+ex.Message;more.Content="重试读取版本";hasMore=true;}
-            finally{loading=false;if(!closed){version.IsEnabled=ordered.Count>0;more.IsEnabled=hasMore;download.IsEnabled=choices.SelectedIndex>=0&&ordered.Count>0;}}
+            finally{loading=false;if(!closed){UpdateSource();version.IsEnabled=ordered.Count>0;more.IsEnabled=hasMore;download.IsEnabled=choices.SelectedIndex>=0&&ordered.Count>0;}}
         }
         more.Click+=async(_,_)=>await Load(nextPage==1);
         download=f.Action("开始下载",()=>{
@@ -166,6 +201,7 @@ public partial class MainWindow
             long? installId=null;if(installAfter?.IsChecked==true){if(installFile!.SelectedIndex<0||installFile.SelectedIndex>=installChoices.Count)throw new IOException("请选择用于安装的 Windows EXE/MSI 文件。");installId=installChoices[installFile.SelectedIndex].Id;}
             settings.DownloadFolder=root;Save();f.Tag=new PackageSelection(current,selected,root,!install&&current.Id!=latest?.Id)
             {
+                SourcePath = includeSource.IsChecked == true ? SourceArchive.Target(root,current,!settings.KeepLatestSource || !install && current.Id != latest?.Id) : null,
                 InstallAssetId = installId,
                 Managed = manage is { IsEnabled: true, IsChecked: true } || installId != null && settings.ManageLocalUpdates,
                 Backup = backup is { IsEnabled: true, IsChecked: true }

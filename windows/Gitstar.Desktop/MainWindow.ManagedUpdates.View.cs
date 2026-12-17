@@ -116,6 +116,7 @@ public partial class MainWindow
             form.Fields.Children.Add(check);
             rows.Add((check, job));
         }
+        var includeSource = form.Check("同时下载所选版本的源码 ZIP", settings.DownloadSourceByDefault);
         var share = form.Check("本批系统级安装只申请一次管理员权限", true);
         share.Visibility = jobs.Length > 1 && jobs.Any(job => !job.Card.Update!.App.Portable)
             ? Visibility.Visible : Visibility.Collapsed;
@@ -178,13 +179,14 @@ public partial class MainWindow
         if (form.Tag is not UpdateJob[] chosen) return;
         if (chosen.Any(job => job.Pending == null) && !ConfirmDownloadSettings(root)) return;
         if (account != PackagesKey || exit || quitting) return;
-        await RunManagedBatch(chosen, root, backup.IsChecked == true, share.IsEnabled && share.IsChecked == true);
+        await RunManagedBatch(chosen, root, backup.IsChecked == true, share.IsEnabled && share.IsChecked == true, includeSource.IsChecked == true);
     }
 
-    private async Task RunManagedBatch(UpdateJob[] jobs, string root, bool backup, bool sharePermission = true)
+    private async Task RunManagedBatch(UpdateJob[] jobs, string root, bool backup, bool sharePermission = true, bool? includeSource = null)
     {
         var account = PackagesKey;
         if (taskCoordinator.Uses("managed-batch")) { model.Status = "已有批量更新任务正在处理。"; return; }
+        var withSource = includeSource ?? settings.DownloadSourceByDefault;
         UpdateAllButton.IsEnabled = false;
         try
         {
@@ -197,7 +199,8 @@ public partial class MainWindow
                 BatchInstallTarget[] files = [];
                 if (sharePermission && jobs.Length > 1 && (smokeMode || !BatchInstallScope.IsAdministrator()))
                     (queue, files) = await PrepareBatchInstallers(jobs, root, account, parent, ct);
-                await using var session = files.Length == 0 ? null : new BatchInstallSession(files, smokeMode ? batchConsentSmoke : null);
+                var sourceReleases = new List<Release>();
+                await using (var session = files.Length == 0 ? null : new BatchInstallSession(files, smokeMode ? batchConsentSmoke : null))
                 for (var index = 0; index < queue.Length; index++)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -227,6 +230,7 @@ public partial class MainWindow
                         }
                         ct.ThrowIfCancellationRequested();
                         if (account != PackagesKey || quitting || exit) return;
+                        if (job.Pending != null || PendingForUpdate(card) != null) sourceReleases.Add(card.Release);
                         var current = InstalledVersion.Find(installed, update.Binding.AppId);
                         // Download or legacy recovery may have identified the real build after the dialog opened.
                         var target = update.App.Portable ? update.TargetVersion : job.Pending != null
@@ -239,6 +243,7 @@ public partial class MainWindow
                             && current.ExecutablePath.Equals(update.App.ExecutablePath, StringComparison.OrdinalIgnoreCase)
                             && InstallerVersionRules.Compare(current.Version, target, card.Release.Prerelease) is >= 0))
                         {
+                            sourceReleases.Add(card.Release);
                             verified++;
                             parent.Results.Add($"成功：{card.Title} · {target}");
                         }
@@ -253,8 +258,9 @@ public partial class MainWindow
                     catch (Exception error) when (error is not OperationCanceledException)
                     { parent.Results.Add($"待处理：{label} · {error.Message}"); }
                 }
+                var sourceSummary = withSource ? await BatchSources(sourceReleases, root, account, parent, ct) : "";
                 model.Status = $"更新完成 · 已核对 {verified}/{jobs.Length} 项" +
-                    (verified == jobs.Length ? "" : "，其余请在任务中查看。");
+                    (verified == jobs.Length ? "" : "，其余请在任务中查看。") + sourceSummary;
             }, resources:["managed-batch"]);
         }
         finally { if (!exit && !quitting) { Display(); RefreshPendingInstallationRows(); } }

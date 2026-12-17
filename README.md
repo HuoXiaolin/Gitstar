@@ -1,4 +1,4 @@
-﻿# Gitstar
+# Gitstar
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
@@ -6,7 +6,7 @@
 
 Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件更新和自己的项目发布放进同一个工作台。你可以按分组看看收藏的软件出了什么新版本，为电脑上的软件下载更新，也可以提交自己的源码、管理安装包与发布说明。
 
-当前版本：**2.2.3** · 作者：[HuoXiaolin](https://github.com/HuoXiaolin) · [下载发行版](https://github.com/HuoXiaolin/Gitstar/releases)
+当前版本：**2.2.4** · 作者：[HuoXiaolin](https://github.com/HuoXiaolin) · [下载发行版](https://github.com/HuoXiaolin/Gitstar/releases)
 
 [最近一次更新](CHANGELOG.md) · [历史更新日志](CHANGELOG_HISTORY.md)
 
@@ -14,7 +14,7 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 
 ### 发现值得关注的项目
 
-在顶部“排行榜”浏览趋势、新发布和热门项目，也可用仓库名片段、关键词或作者账号搜索 GitHub 公开仓库。卡片展示项目介绍、语言和 Stars，支持一键本地关注、GitHub Star，并沿用原有分组管理。
+在顶部“排行榜”浏览趋势、新发布和热门项目，也可用仓库名片段、关键词或作者账号搜索 GitHub 公开仓库。卡片展示项目介绍、语言和 Stars，右上角爱心用于特别关注，Star 按钮用于 GitHub 关注，本地关注和分组管理在「···」菜单中。四个模块共用当前搜索词，切换到排行榜会用该词搜索 GitHub。
 
 - 趋势跟随 GitHub 官方 Trending，可切换今日、本周、本月。
 - 新发布展示近期新建的仓库，按 Stars 排序；热门关注累计 Stars。
@@ -28,6 +28,7 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 - 点亮卡片右上角的心形，将重点项目加入“特别关注”；再次点击即可移出，选择会保存在本机。
 - 查看仓库许可证和 Stars，复制项目地址或打开主页；选择最新版本，也可下载历史版本的安装包；优先选中本项目上次成功下载的文件类型，没有对应文件时推荐适合当前电脑的文件，仍可展开更换。
 - 按最近一段时间和文件类型批量收集发行包，下载文件保留原名。
+- 最近更新、批量下载、本机更新和排行榜共用「同时下载源码」设置，可在下载时临时取消。点击「仅下载源码」即可单独保存 ZIP，默认只保留最新版。例如 `Downloads\Gitstar_Source\HuoXiaolin_PureRDP.zip`。
 - 保存安装包支持勾选多个附件、全选当前版本，依次下载并显示各文件进度；窗口底部独立显示当前选择。
 - 可勾选“下载后安装”，指定一个 EXE/MSI，其他所选文件只保存。安装后自动核对并关联新软件的实际程序位置；无法唯一识别时保留待办，方便继续检测或手动关联。
 - 新配置默认只保留最新安装包；首次下载提示实际保存目录与保留规则，可前往设置修改，此提示在本机只出现一次。

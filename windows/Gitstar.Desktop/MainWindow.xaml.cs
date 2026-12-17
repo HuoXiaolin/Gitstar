@@ -281,7 +281,7 @@ public partial class MainWindow : Window
         if(!localPage&&selectedGroup==SpecialFollows.GroupId){model.Empty="特别关注中没有匹配的项目";model.Hint="点击项目卡片右上角的心形加入特别关注，也可调整搜索和版本通道。";}
         EmptyPanel.Visibility=model.Cards.Count==0?Visibility.Visible:Visibility.Collapsed;
     }
-    private void Filter_Changed(object sender,RoutedEventArgs e){if(syncingGroups)return;if(GroupSidebar!=null && GroupFilter!=null){syncingGroups=true;try{GroupSidebar.SelectedIndex=GroupFilter.SelectedIndex;}finally{syncingGroups=false;}}Display();}
+    private void Filter_Changed(object sender,RoutedEventArgs e){if(sharingSearch||syncingGroups)return;if(GroupSidebar!=null && GroupFilter!=null){syncingGroups=true;try{GroupSidebar.SelectedIndex=GroupFilter.SelectedIndex;}finally{syncingGroups=false;}}Display();}
     private void Sort_Changed(object sender,SelectionChangedEventArgs e){if(!ready)return;settings.RecentSort=SortFilter.SelectedIndex==1?UpdateSort.RepositoryUpdated:UpdateSort.Published;store.Set("settings",settings);Display();}
     private void Sidebar_Changed(object sender,SelectionChangedEventArgs e){if(syncingGroups||GroupFilter==null)return;syncingGroups=true;try{GroupFilter.SelectedIndex=GroupSidebar.SelectedIndex;}finally{syncingGroups=false;}Display();}
     private void Recent_Click(object sender,RoutedEventArgs e)=>Page(false);
@@ -347,9 +347,10 @@ public partial class MainWindow : Window
             }catch(OperationCanceledException){}catch(Exception ex){code.Text=ex.Message;}
         };f.ShowDialog();
     }
-    private void Notes_Click(object sender,RoutedEventArgs e)
+    private async void Notes_Click(object sender,RoutedEventArgs e)
     {
         if((sender as Button)?.Tag is not Card card)return;
+        if (card.Ranking is {} entry) { await FollowRankingStar(entry.Repository); return; }
         var text=card.Release.Body;
         if((card.Update?.PublicPageOnly==true||card.Release.Id<0)&&string.IsNullOrWhiteSpace(text))
             text="暂未读取到发布者的更新说明，可打开 GitHub 发布页查看。";
@@ -392,6 +393,11 @@ public partial class MainWindow : Window
             return;
         }
         var selection=prepared??await ChoosePackage(card);if(selection==null)return;var release=selection.Release;var install=card.Update!=null;
+        if (selection.Assets.Count == 0 && selection.SourcePath is { } onlySource)
+        {
+            await SaveSource(release, onlySource, downloadAccount, card.Transfer);
+            return;
+        }
         if(!batch&&!ConfirmDownloadSettings(selection.Root,selection.Historical))return;
         if(downloadAccount!=PackagesKey||exit||quitting||batchToken.IsCancellationRequested)return;
         PendingInstallation? managedInstallation=null;
@@ -461,6 +467,8 @@ public partial class MainWindow : Window
             else await ContinuePendingInstallation(managedInstallation,selection.Backup,batchToken);
         }
         if(!install&&selection.Assets.Count>1)model.Status=$"所选 {selection.Assets.Count} 个文件，已保存 {savedCount} 个。"+(stopDownloads?"后续下载已停止。":"可在任务记录查看各文件结果。");
+        if (!stopDownloads && selection.SourcePath is { } additionalSource)
+            await SaveSource(release, additionalSource, downloadAccount, install ? new TransferState() : card.Transfer);
         if(newInstallation!=null&&downloadAccount==PackagesKey&&!quitting&&!exit)
         {
             if(stopDownloads) OpenDownloadDecisionList();
@@ -541,6 +549,20 @@ public partial class MainWindow : Window
     private void Options_Click(object sender,RoutedEventArgs e)
     {
         if((sender as Button)?.Tag is not Card card)return;
+        if(card.Ranking is {} entry)
+        {
+            var menu = new ContextMenu();
+            var follow = new MenuItem { Header = "本地关注", IsEnabled = !card.RankingStarred && !HasLocalFollow(card.Repository) };
+            follow.Click += (_,_) => FollowRankingLocal(entry.Repository);
+            menu.Items.Add(follow);
+            var groups = new MenuItem { Header = "关注与分组" };
+            groups.Click += (_,_) => { FollowManagementDialog(card.Repository); RenderRankings(); };
+            menu.Items.Add(groups);
+            menu.PlacementTarget = (Button)sender;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen = true;
+            return;
+        }
         if(card.Update!=null)SoftwareManagementDialog(focus:card.Update.Binding);else FollowManagementDialog(card.Repository);
     }
     private void Add_Click(object sender,RoutedEventArgs e)
@@ -559,7 +581,7 @@ public partial class MainWindow : Window
         var dataActions=new WrapPanel{Margin=new Thickness(0,0,0,8)};f.Fields.Children.Add(dataActions);var openData=f.Action("打开数据目录",()=>{WindowsServices.Open(dataFolder.Text);return Task.CompletedTask;});var copyData=f.Action("复制目录路径",()=>{Clipboard.SetText(dataFolder.Text);return Task.CompletedTask;});foreach(var button in new[]{openData,copyData}){f.Buttons.Children.Remove(button);button.Margin=new Thickness(0,0,8,0);dataActions.Children.Add(button);}
         var cleanCache=f.Action("按模块清理缓存",()=>{CacheCleanupDialog(f);return Task.CompletedTask;});f.Buttons.Children.Remove(cleanCache);cleanCache.Margin=new Thickness(0,0,8,0);dataActions.Children.Add(cleanCache);
         var compactDb=f.Action("整理数据库空间",()=>CompactDatabase(f));f.Buttons.Children.Remove(compactDb);compactDb.Margin=new Thickness(0,0,8,0);dataActions.Children.Add(compactDb);var storageUsage=store.StorageUsage();f.Label("数据库文件："+CacheBytes(storageUsage.Database)+"；有效内容："+CacheBytes(storageUsage.Content)+"；可回收空闲页："+CacheBytes(storageUsage.Free)+"。整理空间保留全部数据，按模块清理仅删除所选缓存。");f.Label("此目录保存登录凭据、设置、分组、软件与源码目录关联、缓存及任务记录。数据库运行时可能同时存在 gitstar.db-wal 和 gitstar.db-shm 文件。");f.Label("清理方法：从系统托盘选择“彻底退出”，再删除上面的应用数据目录。关闭窗口只会收起到托盘；删除数据后应用将恢复初始状态。下载目录中的安装包需单独整理。");
-        f.Section("安装包管理");var keepLatest=f.Check("只保留各项目、平台和正式/测试通道的最新安装包",settings.KeepLatestPackages);var autoDelete=f.Check("确认安装成功后自动删除安装包",settings.DeleteInstalledPackages);var promptDelete=f.Check("更新检查完成后，询问是否删除已安装的安装包",settings.PromptInstalledPackageCleanup);promptDelete.IsEnabled=!autoDelete.IsChecked.GetValueOrDefault();autoDelete.Checked+=(_,_)=>promptDelete.IsEnabled=false;autoDelete.Unchecked+=(_,_)=>promptDelete.IsEnabled=true;f.Label("清理 Gitstar 记录的下载文件。自动删除默认关闭；确认主程序已达到目标版本后处理。同版本的其他安装包保留。选择保留后不重复询问。旧下载文件可手动整理。");
+        f.Section("安装包管理");var defaultSource=f.Check("下载附件或更新本机软件时默认同时下载源码",settings.DownloadSourceByDefault);var keepSource=f.Check("只保留最新源码 ZIP（手动下载的历史版本单独保存）",settings.KeepLatestSource);var keepLatest=f.Check("只保留各项目、平台和正式/测试通道的最新安装包",settings.KeepLatestPackages);var autoDelete=f.Check("确认安装成功后自动删除安装包",settings.DeleteInstalledPackages);var promptDelete=f.Check("更新检查完成后，询问是否删除已安装的安装包",settings.PromptInstalledPackageCleanup);promptDelete.IsEnabled=!autoDelete.IsChecked.GetValueOrDefault();autoDelete.Checked+=(_,_)=>promptDelete.IsEnabled=false;autoDelete.Unchecked+=(_,_)=>promptDelete.IsEnabled=true;f.Label("清理 Gitstar 记录的下载文件。自动删除默认关闭；确认主程序已达到目标版本后处理。同版本的其他安装包保留。选择保留后不重复询问。旧下载文件可手动整理。");
         f.Label("建议保留一份最新安装包，便于重装和离线备用；仓库删除、项目下架或发行附件撤回后，仍有本地副本可用。如需长期保留，请关闭“确认安装成功后自动删除安装包”。");
         f.Section("下载与更新");var folder=f.Text("默认下载目录",settings.DownloadFolder);f.FieldAction(folder,f.Action("浏览…",()=>{var picker=new OpenFolderDialog{Title="选择默认下载目录"};if(Directory.Exists(folder.Text))picker.InitialDirectory=folder.Text;if(picker.ShowDialog(f)==true)folder.Text=picker.FolderName;return Task.CompletedTask;}));var sameVersion=f.Select("同版本安装包已存在时",["每次询问：替换或跳过","重新下载并替换","跳过下载和安装"],settings.SameVersionDownload);f.Label("安装包直接保存在此目录，不创建项目或版本子文件夹。使用 Release 附件原名，同名文件按设置核对处理。替换前会核对旧下载记录，新文件校验成功后才覆盖。");f.Section("网络与启动");var proxy=f.Text("应用代理地址（http/https/socks5，无用户名密码；留空使用系统代理）",settings.Proxy);var direct=f.Check("直连（不使用系统代理）",settings.DirectConnection);f.Section("开机静默启动");var startup=f.Check("登录 Windows 后静默启动到托盘",settings.Startup);RenderStartupSettings(f,startup,previewPath);f.Section("外观");var dark=f.Check("深色模式",settings.Dark);
         f.Section("自动检查");var frequency=f.Select("后台刷新频率",RefreshSchedule.Labels,Array.IndexOf(RefreshSchedule.Hours,RefreshSchedule.Normalize(settings.RefreshIntervalHours)));
@@ -585,7 +607,7 @@ public partial class MainWindow : Window
             settings.NotificationIntervalMinutes=NotificationSchedule.Minutes[messageFrequency.SelectedIndex];
             settings.AutoBindMatchedSoftware=autoBind.IsChecked==true;
             settings.ManageLocalUpdates=manageUpdates.IsChecked==true;
-            settings.SameVersionDownload=sameVersion.SelectedIndex;settings.KeepLatestPackages=keepLatest.IsChecked==true;settings.DeleteInstalledPackages=autoDelete.IsChecked==true;settings.PromptInstalledPackageCleanup=promptDelete.IsChecked==true;settings.RefreshIntervalHours=RefreshSchedule.Hours[frequency.SelectedIndex];WindowsServices.Startup(settings.Startup);Save();if(networkChanged){var authorization=api.Credentials;api.Dispose();api=new(settings);ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);api.SetCredentials(authorization);AvatarCache.Configure(settings);}ApplyTheme();Display();f.Close();return Task.CompletedTask;
+            settings.SameVersionDownload=sameVersion.SelectedIndex;settings.DownloadSourceByDefault=defaultSource.IsChecked==true;settings.KeepLatestSource=keepSource.IsChecked==true;settings.KeepLatestPackages=keepLatest.IsChecked==true;settings.DeleteInstalledPackages=autoDelete.IsChecked==true;settings.PromptInstalledPackageCleanup=promptDelete.IsChecked==true;settings.RefreshIntervalHours=RefreshSchedule.Hours[frequency.SelectedIndex];WindowsServices.Startup(settings.Startup);Save();if(networkChanged){var authorization=api.Credentials;api.Dispose();api=new(settings);ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);api.SetCredentials(authorization);AvatarCache.Configure(settings);}ApplyTheme();Display();f.Close();return Task.CompletedTask;
         },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;f.EnableEditGuard();f.SectionNavigation(previewPath!=null?(Environment.GetCommandLineArgs().Contains("--settings-usage")?"使用统计":Environment.GetCommandLineArgs().Contains("--settings-follow")?"关注列表":Environment.GetCommandLineArgs().Contains("--settings-about")?"关于":Environment.GetCommandLineArgs().Contains("--settings-appearance")?"外观":Environment.GetCommandLineArgs().Contains("--settings-auto")?"自动检查":Environment.GetCommandLineArgs().Contains("--settings-messages")?"消息提醒":Environment.GetCommandLineArgs().Contains("--settings-startup")?"开机静默启动":"下载与更新"):updateNotice!=null?"关于":null);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
     private void SourceDialog(ManagedProject? project=null,string? previewPath=null)

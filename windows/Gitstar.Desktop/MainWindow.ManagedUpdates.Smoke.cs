@@ -28,7 +28,7 @@ public partial class MainWindow
         if (!smokeMode) throw new InvalidOperationException("Requires isolated storage");
         var bytes = SilentPackageFixture();
         var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes));
-        var transport = new BulkSmokeTransport(bytes);
+        var transport = new BulkSmokeTransport(bytes) { MockSources = true };
         api.Dispose();
         api = new(settings, transport);
         settings.DownloadFolder = Path.Combine(store.Root, "packages");
@@ -96,7 +96,7 @@ public partial class MainWindow
             if (start == null) { form.Close(); return; }
             start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         });
-        var passed = launches == 1 && restarts.SequenceEqual([editor.ExecutablePath]) && transport.Requests == 1
+        var passed = transport.Sources == 2 && launches == 1 && restarts.SequenceEqual([editor.ExecutablePath]) && transport.Requests == 1
             && runningChecks.Count == 2 && runningChecks.Contains(sync.ExecutablePath) && File.Exists(file)
             && File.ReadAllBytes(sync.ExecutablePath).SequenceEqual(bytes) && pendingInstallations.Count == 0
             && model.Cards.Count == 1 && model.Cards.Single().Title == skip.Name && taskCoordinator.Count == 0;
@@ -141,7 +141,7 @@ public partial class MainWindow
             else chooser.Close();
         }));
         await DownloadCard(single);
-        var singleVerified = defaultOn && restarts.SequenceEqual([editor.ExecutablePath, runningPortable.ExecutablePath])
+        var singleVerified = File.Exists(SourceArchive.Target(settings.DownloadFolder, single.Release, false)) && defaultOn && restarts.SequenceEqual([editor.ExecutablePath, runningPortable.ExecutablePath])
             && pendingInstallations.Count == 0 && model.Cards.Count == 0 && taskCoordinator.Count == 0;
         // Unknown EXEs must not close a running application or silently fall back to a wizard.
         var unsupported = Fixture("Unknown", false);

@@ -17,6 +17,7 @@ public partial class MainWindow
         var transport = new GuestSoftwareTransport(artifact);
         api.Dispose();api = new(settings, transport);
         settings.Account = "";settings.Notified.Clear();settings.Bindings.Clear();
+        settings.DownloadSourceByDefault = false;
         settings.ManageLocalUpdates = false; // Exercise the opt-out path and retained pending item.
         settings.DownloadFolder=Path.Combine(store.Root,"downloads");
         AccountLabel();Page(true);
@@ -86,7 +87,7 @@ public partial class MainWindow
         });
         await DownloadCard(portableCard);
         ChooseCurrent((form,selectedName)=>{
-            installerSelected=selectedName=="Editor-2.0.0-setup-x64.exe";
+            installerSelected=selectedName=="Editor-2.0.0-setup-x64.exe" && form.FindName("IncludeSource") is CheckBox { IsChecked:false };
             var start=form.Buttons.Children.OfType<Button>().Single(button=>Equals(button.Content,"开始下载"));
             start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         });

@@ -37,6 +37,7 @@ public partial class MainWindow
         TextBox custom=null!;ComboBox duplicate=null!;f.Into(left,()=>custom=f.Text("其他格式（逗号分隔，可留空）",string.Join(", ",settings.BulkDownloadExtensions.Except(suffixes,StringComparer.OrdinalIgnoreCase))));f.Into(right,()=>duplicate=f.Select("同版本文件",["下载前统一询问","重新下载并替换","跳过已有文件"],settings.SameVersionDownload));
         var folder=f.Text("保存目录",settings.DownloadFolder);
         var conditions=new StackPanel();foreach(var child in f.Fields.Children.Cast<UIElement>().Skip(1).ToArray()){f.Fields.Children.Remove(child);conditions.Children.Add(child);}var conditionPanel=new Expander{Header="下载条件",IsExpanded=true,Content=conditions,Margin=new Thickness(0,0,0,10)};f.Fields.Children.Add(conditionPanel);
+        var includeSource=f.Check(settings.KeepLatestSource ? "同时下载源码 ZIP（每个仓库仅下载所选的最新版本）" : "同时下载源码 ZIP（同一版本只下载一次）",settings.DownloadSourceByDefault);
         var summary=new TextBlock{Text="点击“读取发行包”生成清单，默认选中全部匹配附件。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,10)};summary.SetResourceReference(TextBlock.ForegroundProperty,"Muted");f.Fields.Children.Add(summary);
         var list=new ListBox{ItemsSource=rows,Height=210,BorderThickness=new Thickness(1),ItemContainerStyle=(Style)f.FindResource("SourceChangeRow")};list.SetResourceReference(Control.BackgroundProperty,"Surface");list.SetResourceReference(Control.ForegroundProperty,"Ink");list.SetResourceReference(Control.BorderBrushProperty,"Edge");ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
         var checkFactory=new FrameworkElementFactory(typeof(CheckBox));var labelFactory=new FrameworkElementFactory(typeof(TextBlock));labelFactory.SetBinding(TextBlock.TextProperty,new UiBinding("Label"));labelFactory.SetValue(TextBlock.TextWrappingProperty,TextWrapping.Wrap);checkFactory.AppendChild(labelFactory);checkFactory.SetBinding(CheckBox.IsCheckedProperty,new UiBinding("Selected"){Mode=BindingMode.TwoWay});checkFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(6,6,6,6));list.ItemTemplate=new DataTemplate{VisualTree=checkFactory};VirtualizingStackPanel.SetVirtualizationMode(list,VirtualizationMode.Recycling);f.Fields.Children.Add(list);
@@ -74,11 +75,13 @@ public partial class MainWindow
         },true);Selection();
         f.Action("取消",()=>{if(scanId!=null)taskCoordinator.Cancel(scanId);f.Close();return Task.CompletedTask;}).IsCancel=true;f.Closed+=(_,_)=>{closed=true;if(scanId!=null&&!ApplicationExit.IsSessionEnding)taskCoordinator.Cancel(scanId);};
         if(previewPath!=null){Populate(BulkDownloadRules.Select(releases,DateTimeOffset.UtcNow,7,[".exe",".msi",".zip"]));summary.Text=$"找到 {rows.Count} 个附件 · 默认全选 · 支持多种格式和时间范围";f.RenderPreview(previewPath);}
-        f.ShowDialog();if(f.Tag is ValueTuple<ReleaseDownload[],string,int> selection)await DownloadBatch(selection.Item1,selection.Item2,selection.Item3);
+        f.ShowDialog();if(f.Tag is ValueTuple<ReleaseDownload[],string,int> selection)await DownloadBatch(selection.Item1,selection.Item2,selection.Item3,includeSource.IsChecked==true);
     }
-    private async Task DownloadBatch(ReleaseDownload[] items,string root,int duplicatePolicy)
+    private async Task DownloadBatch(ReleaseDownload[] items,string root,int duplicatePolicy,bool includeSource)
     {
         if(!ConfirmDownloadSettings(root,true))return;
+        var account=PackagesKey;
+        var ready=new List<Release>();
         await Execute("批量下载",$"{items.Length} 个发行包",async batchToken=>{
             var conflicts=PackageRules.OriginalNameConflicts(items);if(conflicts.Length>0)throw new IOException("原名相同的不同附件不能保存到同一目录："+string.Join("、",conflicts));
             var parent=currentOperation.Value!;var succeeded=0;var skipped=0;var failed=0;
@@ -96,9 +99,11 @@ public partial class MainWindow
                 },true,resources:["file:"+target],transfer:state,parentToken:token,parentStopReason:()=>taskCoordinator.StopReason(parent.Id));
                 if(state.Active)state.Finish("已停止");
                 if(result=="成功")succeeded++;else if(result=="跳过")skipped++;else failed++;
+                if(result is "成功" or "跳过")ready.Add(item.Release);
                 parent.Results.Add(result+"："+item.Release.Repository+" · "+item.Release.Tag+" · "+item.Asset.Name);token.ThrowIfCancellationRequested();
             },batchToken,concurrency:4);
-            model.Status=$"批量下载完成 · 保存 {succeeded} · 跳过 {skipped} · 待处理 {failed} · {root}";
+            var sourceSummary=includeSource?await BatchSources(ready,root,account,parent,batchToken):"";
+            model.Status=$"批量下载完成 · 保存 {succeeded} · 跳过 {skipped} · 待处理 {failed}{sourceSummary} · {root}";
         },resources:["bulk-download:"+settings.Account]);
     }
 }
