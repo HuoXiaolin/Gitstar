@@ -600,8 +600,8 @@ public partial class MainWindow : Window
         f.Label("打开「自动匹配 / 批量关联」时，自动添加软件登记的 GitHub 仓库或唯一同名仓库。相似名称、简介和在线搜索结果仍需确认。");
         var manageUpdates=f.Check("下载后静默安装或自动替换本机软件",settings.ManageLocalUpdates);
         f.Label(ManagedUpdateNotice + " 关闭后，单项更新默认只下载。");
-        var desktopShortcut=f.Check("自动安装后创建桌面快捷方式",settings.CreateDesktopShortcut);
-        f.Label("首次安装和静默更新核对成功后补建，已有快捷方式会保留。关闭后部分安装器仍可能自行创建。");
+        var desktopShortcut=f.Check("自动安装或便携自动替换后创建桌面快捷方式",settings.CreateDesktopShortcut);
+        f.Label("核对主程序成功后补建，已有快捷方式会保留。关闭后部分安装器仍可能自行创建。");
         f.Section("消息提醒");var messageFrequency=f.Select("消息轮询周期",NotificationSchedule.Labels,Array.IndexOf(NotificationSchedule.Minutes,NotificationSchedule.Normalize(settings.NotificationIntervalMinutes)));
         f.Label("默认跟随软件更新检查，也可选择独立周期或仅手动刷新。红点只提醒 GitHub 未读且本机还没看过的通知。点开后仅标为本地已读，有新动态时再提醒。后台检查遵守服务器最短请求间隔，失败后暂缓重试。");
         RenderUsage(f,previewPath);

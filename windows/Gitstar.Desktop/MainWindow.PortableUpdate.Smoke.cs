@@ -20,7 +20,10 @@ public partial class MainWindow
         if(automatic){if(!zip)throw new IOException("Automatic lock fixture requires a ZIP");File.WriteAllText(library,"old-library");File.WriteAllText(Path.Combine(root,"version.json"),JsonSerializer.Serialize(new{version=expectedVersion}));}
         using var held=automatic?new FileStream(library,FileMode.Open,FileAccess.Read,FileShare.None):null;
         var app=new InstalledApp("portable/fixture-editor","示例编辑器","1.0.0",root,true,ExecutablePath:program);var release=new Release(1,"example/editor",unverified?"99.0.0":expectedVersion,"","",false,DateTimeOffset.UtcNow,"",[]);var binding=new Binding{AppId=app.Id,Repository=release.Repository,ExecutablePath=program};settings.PortableApps=[app];settings.Bindings=[binding];SetInstalled([app]);var card=new Card{Release=release,Update=new(app,binding,release,null)};
-        await PortableUpdateDialog(card,package,extracted,inspect:async(form,backup,replace)=>{
+        var asset = new Asset(1,Path.GetFileName(package),new FileInfo(package).Length,"",null);
+        await RecordPackage(release,asset,package,downloads,CancellationToken.None);
+        var pending = AddPendingInstallation(card,release,package);
+        await PortableUpdateDialog(card,package,extracted,pending:pending,inspect:async(form,backup,replace)=>{
             var closed=false;form.Closed+=(_,_)=>closed=true;
             form.UpdateLayout();var visual=(FrameworkElement)form.Content;var bitmap=new RenderTargetBitmap((int)visual.ActualWidth,(int)visual.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(visual);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var output=File.Create(path))encoder.Save(output);
             var defaultNoBackup=backup.IsChecked==false;backup.IsChecked=retain;
@@ -33,9 +36,13 @@ public partial class MainWindow
             }
             await applying;await form.Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var replaced=File.ReadAllBytes(program).SequenceEqual(expected);var preserved=File.ReadAllText(Path.Combine(root,"settings.json"))=="personal-settings";var backupRoot=Path.Combine(root,".gitstar-backups");var backupCorrect=retain?Directory.Exists(backupRoot)&&Directory.GetFiles(backupRoot,"Editor.exe",SearchOption.AllDirectories).Any(file=>File.ReadAllBytes(file).SequenceEqual(bytes.Concat(new byte[]{1}))):!Directory.Exists(backupRoot);var verified=InstalledVersion.Find(installed,app.Id)?.Version==expectedVersion;var cleaned=!Directory.GetDirectories(root,".gitstar-update-*").Any();
+            var links = Directory.Exists(ShortcutFolder) ? Directory.GetFiles(ShortcutFolder,"*.lnk") : [];
+            var shortcutCorrect = automatic && !unverified
+                ? links.Length == 1 && WindowsServices.SoftwareInputPath(links.Single()) == program
+                : links.Length == 0;
             if(automatic&&(!waitingShown||File.ReadAllText(library)!="new-library"))throw new IOException("The automatic button did not wait for and update the locked companion file");
-            File.WriteAllText(Path.ChangeExtension(path,".portable-apply.json"),JsonSerializer.Serialize(new{Format=zip?"ZIP":"EXE",Automatic=automatic,LockedFileShown=waitingShown,ButtonAppliedFiles=replaced,ConfigurationPreserved=preserved,BackupDefaultOff=defaultNoBackup,BackupChoiceHonored=backupCorrect,VersionVerified=verified,TemporaryFilesRemoved=cleaned,RepeatButtonDisabled=!replace.IsEnabled,ClosedAfterVerifiedUpdate=!unverified&&closed,UnverifiedWindowRetained=unverified&&!closed,CloseBehaviorCorrect=closed!=unverified}));
-            if(!replaced||!preserved||!defaultNoBackup||!backupCorrect||!verified||!cleaned||replace.IsEnabled||closed==unverified)throw new IOException("Portable replacement UI integration failed");if(!closed)form.Close();
+            File.WriteAllText(Path.ChangeExtension(path,".portable-apply.json"),JsonSerializer.Serialize(new{Format=zip?"ZIP":"EXE",Automatic=automatic,ShortcutCorrect=shortcutCorrect,LockedFileShown=waitingShown,ButtonAppliedFiles=replaced,ConfigurationPreserved=preserved,BackupDefaultOff=defaultNoBackup,BackupChoiceHonored=backupCorrect,VersionVerified=verified,TemporaryFilesRemoved=cleaned,RepeatButtonDisabled=!replace.IsEnabled,ClosedAfterVerifiedUpdate=!unverified&&closed,UnverifiedWindowRetained=unverified&&!closed,CloseBehaviorCorrect=closed!=unverified}));
+            if(!shortcutCorrect||!replaced||!preserved||!defaultNoBackup||!backupCorrect||!verified||!cleaned||replace.IsEnabled||closed==unverified)throw new IOException("Portable replacement UI integration failed");if(!closed)form.Close();
 
         });
     }

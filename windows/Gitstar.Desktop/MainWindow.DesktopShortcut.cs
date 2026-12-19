@@ -9,7 +9,7 @@ public partial class MainWindow
 
     private void CompleteDesktopShortcut(PendingInstallation item, InstalledApp app)
     {
-        if (!item.CreateShortcut || !settings.CreateDesktopShortcut || app.Portable) return;
+        if (!item.CreateShortcut || !settings.CreateDesktopShortcut) return;
         try
         {
             var desktop = ShortcutFolder;
@@ -20,7 +20,7 @@ public partial class MainWindow
         }
         catch (Exception error)
         {
-            currentOperation.Value?.Results.Add("软件已安装，桌面快捷方式创建失败 · " + error.Message);
+            currentOperation.Value?.Results.Add("软件已更新或安装，桌面快捷方式创建失败 · " + error.Message);
         }
     }
 }

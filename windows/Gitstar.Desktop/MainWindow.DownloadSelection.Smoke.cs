@@ -45,7 +45,7 @@ public partial class MainWindow
         installed = [app with {VersionSource="程序产品版本"}];
         var pending = AddPendingInstallation(card,first,saved,selected.UserSelected);
         Require(DownloadSelectionRules.Find(settings,first.Repository,DownloadPurpose.PortableUpdate,packages)==null,"Download alone changed update preference");
-        MarkPackageApplied(pending);
+        MarkPackageApplied(pending, automatic:false);
         LoadPendingInstallations();
         ReconcilePendingInstallations();
         Require(settings.DownloadSelections.Count==0,"Unverified replacement changed update preference");

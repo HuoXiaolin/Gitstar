@@ -104,7 +104,7 @@ public partial class MainWindow
         if (!File.Exists(shortcut) || WindowsServices.SoftwareInputPath(shortcut) != editor.ExecutablePath ||
             WindowsServices.EnsureDesktopShortcut(editor with { Name="Other name" }, ShortcutFolder,"") ||
             WindowsServices.EnsureDesktopShortcut(skip with { Name="Editor" }, ShortcutFolder,"") ||
-            File.Exists(Path.Combine(ShortcutFolder,"Sync.lnk"))) throw new IOException("Desktop shortcut regression");
+            WindowsServices.SoftwareInputPath(Path.Combine(ShortcutFolder,"Sync.lnk")) != sync.ExecutablePath) throw new IOException("Desktop shortcut regression");
         settings.CreateDesktopShortcut = false;
         var batchRequests = transport.Requests;
         var batchRestarts = restarts.ToArray();
@@ -152,7 +152,7 @@ public partial class MainWindow
             else chooser.Close();
         }));
         await DownloadCard(single);
-        var singleVerified = File.Exists(SourceArchive.Target(settings.DownloadFolder, single.Release, false)) && defaultOn && restarts.SequenceEqual([editor.ExecutablePath, runningPortable.ExecutablePath])
+        var singleVerified = !File.Exists(Path.Combine(ShortcutFolder,"RunningPortable.lnk")) && File.Exists(SourceArchive.Target(settings.DownloadFolder, single.Release, false)) && defaultOn && restarts.SequenceEqual([editor.ExecutablePath, runningPortable.ExecutablePath])
             && pendingInstallations.Count == 0 && model.Cards.Count == 0 && taskCoordinator.Count == 0;
         // Unknown EXEs must not close a running application or silently fall back to a wizard.
         var unsupported = Fixture("Unknown", false);

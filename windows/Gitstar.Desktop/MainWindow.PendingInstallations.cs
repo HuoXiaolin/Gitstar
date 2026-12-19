@@ -35,11 +35,11 @@ public partial class MainWindow
         UpdatePendingDownloadBadge();
     }
 
-    private void MarkPackageApplied(PendingInstallation item, bool silent=false)
+    private void MarkPackageApplied(PendingInstallation item, bool automatic)
     {
         var index = pendingInstallations.FindIndex(p => p.Id == item.Id && p.Package == item.Package);
         if (index < 0) return;
-        pendingInstallations[index] = pendingInstallations[index] with { Applied = true, CreateShortcut = silent && settings.CreateDesktopShortcut };
+        pendingInstallations[index] = pendingInstallations[index] with { Applied = true, CreateShortcut = automatic && settings.CreateDesktopShortcut };
         SavePendingInstallations();
     }
 
@@ -76,10 +76,10 @@ public partial class MainWindow
                 && (!latestOnly || (!item.Package.Prerelease && GitHubClient.UsesStandardRelease(item.Binding)))
                 && item.Package.Repository.Equals(checkedRepository, StringComparison.OrdinalIgnoreCase) && PendingInstallationRules.Superseded(item, fresh);
             var confirmed = PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh);
-            if (confirmed && item.Applied && PendingInstallationRules.CurrentApp(item,settings.Bindings,installed) is {} detected &&
-                InstallerVersionRules.Compare(detected.Version,item.TargetVersion,item.Package.Prerelease) == 0)
+            if (confirmed && item.Applied && PendingInstallationRules.CurrentApp(item,settings.Bindings,installed) is {} detected)
             {
-                CommitInstalledChoice(item);
+                if (InstallerVersionRules.Compare(detected.Version,item.TargetVersion,item.Package.Prerelease) == 0)
+                    CommitInstalledChoice(item);
                 CompleteDesktopShortcut(item, detected);
             }
             if (confirmed || superseded)

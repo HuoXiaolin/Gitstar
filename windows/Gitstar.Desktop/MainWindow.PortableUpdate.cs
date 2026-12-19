@@ -39,7 +39,7 @@ public partial class MainWindow
                     (done,total)=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=false;progress.Value=total>0?100.0*done/total:0;status.Text=$"正在替换 {done} / {total} 个文件…";card.Transfer.Label=status.Text;}),
                     name=>f.Dispatcher.Invoke(()=>{progress.IsIndeterminate=true;status.Text=$"正在等待 {name} 解除占用，解锁后将自动继续…";card.Transfer.Label=status.Text;}));
                 applied=true;plan=null;
-                if(pending!=null)MarkPackageApplied(pending);
+                if(pending!=null)MarkPackageApplied(pending, automatic:restart);
                 var reopened=restart&&wasRunning==true&&await ReopenUpdatedProgram(prepared.Program,prepared.Program,ct);
                 await ScanMatchedAsync(ct,afterChange:true);PlanUpdates();Display();var actual=InstalledVersion.Find(installed,app.Id);
                 var verified=actual!=null&&!actual.VersionNeedsReview&&InstallerVersionRules.Compare(actual.Version,card.Update.TargetVersion,card.Release.Prerelease) is >=0;
