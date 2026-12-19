@@ -47,7 +47,7 @@ public partial class MainWindow
                     await ManagedPackageFiles.Verify(package, ct);
                     var installer = SilentInstaller.Prepare(package.Path);
                     return BatchInstallScope.NeedsAdministrator(update.App, installer, package.Path)
-                        ? new BatchInstallTarget(item.Id, package, installer.Engine) : null;
+                        ? new BatchInstallTarget(item.Id, package, installer.Engine, settings.CreateDesktopShortcut) : null;
                 }, ct);
                 if (target == null) standard.Add(job with { Pending=item });
                 else

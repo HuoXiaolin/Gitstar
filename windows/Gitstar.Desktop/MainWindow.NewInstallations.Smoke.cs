@@ -30,6 +30,9 @@ public partial class MainWindow
         var app=new InstalledApp("fixture/new-editor","ExampleEditor","2.1.2",Path.GetDirectoryName(program)!,ExecutablePath:program,VersionSource:"程序产品版本");
         var scans=0;var launches=0;newInstallScanSmoke=_=>Task.FromResult(++scans==1?new List<InstalledApp>():[app]);newInstallLaunchSmoke=(_,_)=>{launches++;return Task.CompletedTask;};
         var item=QueueRecentInstallation(packages.Single());await ContinueNewInstallation(item,true,selection.Managed);
+        var shortcut = Path.Combine(ShortcutFolder,app.Name+".lnk");
+        if (!File.Exists(shortcut) || WindowsServices.SoftwareInputPath(shortcut)!=program)
+            throw new IOException("New installation shortcut missing");
         var bound=settings.Bindings.SingleOrDefault();var association=bound?.Repository==release.Repository&&bound.ExecutablePath==program&&pendingInstallations.Count==0&&launches==1;
         using(var saved=new LocalStore(store.Root))association&=saved.Get("settings",new Settings()).Bindings.Any(binding=>binding.Repository==release.Repository&&binding.ExecutablePath==program);
         var incomplete=QueueRecentInstallation(packages.Single()); // Existing association follows normal update handling; use a new repository for the unfinished-install fixture.

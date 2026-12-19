@@ -3,6 +3,7 @@ namespace Gitstar.Core;
 public record PendingInstallation(string Id,DownloadedPackage Package,InstalledApp App,Binding Binding,string TargetVersion,DateTimeOffset Added)
 {
     public bool UserSelected {get;init;}
+    public bool CreateShortcut {get;init;}
     public bool Applied {get;init;}
     public NewInstallationState? NewInstall {get;init;}
 }

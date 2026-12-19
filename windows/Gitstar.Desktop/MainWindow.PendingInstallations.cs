@@ -35,11 +35,11 @@ public partial class MainWindow
         UpdatePendingDownloadBadge();
     }
 
-    private void MarkPackageApplied(PendingInstallation item)
+    private void MarkPackageApplied(PendingInstallation item, bool silent=false)
     {
         var index = pendingInstallations.FindIndex(p => p.Id == item.Id && p.Package == item.Package);
         if (index < 0) return;
-        pendingInstallations[index] = pendingInstallations[index] with { Applied = true };
+        pendingInstallations[index] = pendingInstallations[index] with { Applied = true, CreateShortcut = silent && settings.CreateDesktopShortcut };
         SavePendingInstallations();
     }
 
@@ -78,7 +78,10 @@ public partial class MainWindow
             var confirmed = PendingInstallationRules.Installed(item, settings.Bindings, installed, installedFresh);
             if (confirmed && item.Applied && PendingInstallationRules.CurrentApp(item,settings.Bindings,installed) is {} detected &&
                 InstallerVersionRules.Compare(detected.Version,item.TargetVersion,item.Package.Prerelease) == 0)
+            {
                 CommitInstalledChoice(item);
+                CompleteDesktopShortcut(item, detected);
+            }
             if (confirmed || superseded)
             {
                 pendingInstallations.RemoveAt(index);

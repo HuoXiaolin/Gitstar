@@ -80,7 +80,7 @@ public partial class MainWindow
         else
         {
             state.Stage("识别静默安装方式");
-            installer = await Task.Run(() => SilentInstaller.Prepare(file), ct);
+            installer = await Task.Run(() => SilentInstaller.Prepare(file, settings.CreateDesktopShortcut), ct);
         }
         var paths = plan != null ? PortableProcessControl.Paths(plan) :
             await Task.Run(() => WindowsServices.UpdateProcessPaths(update.App, entries), ct);

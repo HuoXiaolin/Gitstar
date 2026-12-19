@@ -8,7 +8,7 @@ using static Gitstar.Desktop.BatchInstallProtocol;
 
 namespace Gitstar.Desktop;
 
-internal sealed record BatchInstallTarget(string PendingId, DownloadedPackage Package, string Engine);
+internal sealed record BatchInstallTarget(string PendingId, DownloadedPackage Package, string Engine, bool DesktopShortcut = true);
 
 // One short-lived session per confirmation. A denial, broken pipe or timeout is final for this batch.
 internal sealed class BatchInstallSession : IAsyncDisposable
@@ -46,7 +46,7 @@ internal sealed class BatchInstallSession : IAsyncDisposable
     {
         if (pipe != null) return;
         var id = Guid.NewGuid();
-        var files = targets.Select(item => BatchInstallFile.From(item.Package, item.Engine)).ToArray();
+        var files = targets.Select(item => BatchInstallFile.From(item.Package, item.Engine) with { DesktopShortcut = item.DesktopShortcut }).ToArray();
         var manifest = JsonSerializer.SerializeToUtf8Bytes(files);
         var hash = Digest(manifest);
         Parse(manifest, hash);

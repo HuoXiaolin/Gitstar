@@ -7,7 +7,7 @@ namespace Gitstar.Desktop;
 // Called after the package hash and Windows architecture checks, before closing any program.
 internal sealed record SilentInstaller(string Engine, ProcessStartInfo Start)
 {
-    internal static SilentInstaller Prepare(string file)
+    internal static SilentInstaller Prepare(string file, bool desktopShortcut = true)
     {
         file = Path.GetFullPath(file);
         if (file.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
@@ -42,8 +42,12 @@ internal sealed record SilentInstaller(string Engine, ProcessStartInfo Start)
                     stream.ReadExactly(stub);
                     ReadOnlySpan<byte> loader = [0x72,0x44,0x6c,0x50,0x74,0x53,0xcd,0xe6,0xd7,0x7b,0x0b,0x2a];
                     if (stub.AsSpan().IndexOf(loader) >= 0 && stub.AsSpan().IndexOf("Inno Setup Setup Data ("u8) >= 0)
-                        return Plan("Inno Setup", file, "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                    {
+                        var plan = Plan("Inno Setup", file, "/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                             "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS");
+                        if (!desktopShortcut) plan.Start.ArgumentList.Add("/MERGETASKS=!desktopicon");
+                        return plan;
+                    }
                 }
             }
         }

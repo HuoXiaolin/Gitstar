@@ -91,7 +91,7 @@ internal static class BatchInstallWorker
         }
         if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new IOException("安装包与授权清单不符。");
-        var plan = SilentInstaller.Prepare(path);
+        var plan = SilentInstaller.Prepare(path, file.DesktopShortcut);
         if (plan.Engine != file.Engine || (plan.Engine == "MSI"
             ? !Rules.IsCompatibleMsiTemplate(WindowsServices.MsiPlatform(path), Environment.Is64BitOperatingSystem)
             : !InstallerCompatibility.InspectExe(path, Environment.Is64BitOperatingSystem).Compatible))

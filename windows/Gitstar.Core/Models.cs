@@ -70,6 +70,7 @@ public class Settings
     public int NotificationIntervalMinutes { get; set; }
     public bool AutoBindMatchedSoftware { get; set; } = true;
     public List<string> UnlinkedSoftware { get; set; } = [];
+    public bool CreateDesktopShortcut { get; set; } = true;
     public bool ManageLocalUpdates { get; set; } = true;
     public List<Binding> Bindings { get; set; } = [];
     public List<InstalledApp> PortableApps { get; set; } = [];

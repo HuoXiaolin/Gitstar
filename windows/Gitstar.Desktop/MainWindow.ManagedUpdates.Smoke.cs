@@ -100,6 +100,12 @@ public partial class MainWindow
             && runningChecks.Count == 2 && runningChecks.Contains(sync.ExecutablePath) && File.Exists(file)
             && File.ReadAllBytes(sync.ExecutablePath).SequenceEqual(bytes) && pendingInstallations.Count == 0
             && model.Cards.Count == 1 && model.Cards.Single().Title == skip.Name && taskCoordinator.Count == 0;
+        var shortcut = Path.Combine(ShortcutFolder, "Editor.lnk");
+        if (!File.Exists(shortcut) || WindowsServices.SoftwareInputPath(shortcut) != editor.ExecutablePath ||
+            WindowsServices.EnsureDesktopShortcut(editor with { Name="Other name" }, ShortcutFolder,"") ||
+            WindowsServices.EnsureDesktopShortcut(skip with { Name="Editor" }, ShortcutFolder,"") ||
+            File.Exists(Path.Combine(ShortcutFolder,"Sync.lnk"))) throw new IOException("Desktop shortcut regression");
+        settings.CreateDesktopShortcut = false;
         var batchRequests = transport.Requests;
         var batchRestarts = restarts.ToArray();
         var remaining = model.Cards.Single();
@@ -125,6 +131,8 @@ public partial class MainWindow
             p.Purpose == DownloadPurpose.Install && p.FileNames.Single() == failed.Package.AssetName) && transport.Requests == retryRequests && launches == 2 && restarts.Count == 1
             && pendingInstallations.Count == 0 && model.Cards.Count == 0;
 
+        if (File.Exists(Path.Combine(ShortcutFolder,skip.Name+".lnk")) || !File.Exists(shortcut))
+            throw new IOException("Desktop shortcut opt-out failed");
         var runningPortable = Fixture("RunningPortable", true);
         managedRunningSmoke = exe => exe == runningPortable.ExecutablePath;
         matchedScanSmoke = _ => Task.FromResult(installed.Select(app =>

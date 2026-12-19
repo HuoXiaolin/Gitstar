@@ -10,6 +10,8 @@ internal static class ManagedUpdateChecks
     {
         var settings = JsonSerializer.Deserialize<Settings>("{}")!;
         check(settings.AutoBindMatchedSoftware && settings.ManageLocalUpdates, "existing and new profiles default to reliable binding and managed updates");
+        check(settings.CreateDesktopShortcut && new Settings().CreateDesktopShortcut, "desktop shortcuts default on for old and new profiles");
+        settings.CreateDesktopShortcut = false;
         const string path = @"C:\Programs\Editor\Editor.exe";
         var app = new InstalledApp("installed", "Editor 1.2.0 (x64)", "1.2.0", @"C:\Programs\Editor", ExecutablePath:path);
         Repository[] source = [new("example/editor", "", false), new("example/Codex-manager","",false), new("example/markitdown", "Python document converter",false)];
@@ -26,6 +28,7 @@ internal static class ManagedUpdateChecks
         settings.RemovedRepositories.Clear();
         settings.AutoBindMatchedSoftware = settings.ManageLocalUpdates = false;
         var saved = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
+        check(!saved.CreateDesktopShortcut, "desktop shortcut opt-out survives reload");
         check(!saved.AutoBindMatchedSoftware && !saved.ManageLocalUpdates && SoftwareMatching.AddReliable(saved,matches).Count==0, "both opt-outs survive reload");
         settings.AutoBindMatchedSoftware = true;
         var added = SoftwareMatching.AddReliable(settings, matches);

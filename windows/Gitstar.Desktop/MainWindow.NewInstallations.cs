@@ -32,6 +32,7 @@ public partial class MainWindow
             var app=InstalledVersion.Find(detected,binding.AppId);if(app==null)continue;
             // Persist the association before removing its durable retry entry.
             CommitInstalledChoice(item);
+            CompleteDesktopShortcut(item, app);
             pendingInstallations.RemoveAll(entry=>entry.Id==item.Id);pendingInstallationMessages.Remove(item.Id);removed=true;
             var state=TransferFor(PendingRelease(item),true);state.Finish("已安装并关联");state.Detail=app.Name+" · "+app.Version+" · "+app.ExecutablePath;model.Status="已自动关联 "+app.Name+" → "+binding.Repository;
             currentOperation.Value?.Results.Add("成功 · 自动关联 "+app.Name+" · "+app.ExecutablePath);
@@ -59,7 +60,7 @@ public partial class MainWindow
                     if(item.Package.Path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)){
                         var compatibility=await Task.Run(()=>InstallerCompatibility.InspectExe(item.Package.Path,Environment.Is64BitOperatingSystem),ct);if(!compatibility.Compatible)throw new IOException("安装包与当前 Windows 架构不兼容。");
                     }else if(!Rules.IsCompatibleMsiTemplate(await Task.Run(()=>WindowsServices.MsiPlatform(item.Package.Path),ct),Environment.Is64BitOperatingSystem))throw new IOException("安装包与当前 Windows 架构不兼容。");
-                    var installer = silent ? await Task.Run(() => SilentInstaller.Prepare(item.Package.Path), ct) : null;
+                    var installer = silent ? await Task.Run(() => SilentInstaller.Prepare(item.Package.Path, settings.CreateDesktopShortcut), ct) : null;
                     state.Stage("记录安装前的软件状态");var before=await ScanNewInstallationInventory(account,ct);if(pendingInstallations.All(entry=>entry.Id!=item.Id))return;
                     if (installer != null) await Task.Run(()=>ManagedPackageFiles.Verify(item.Package,ct),ct);
                     if(!item.NewInstall.Started){item=item with{NewInstall=new(before.ToArray(),true)};var index=pendingInstallations.FindIndex(entry=>entry.Id==item.Id);if(index<0)return;pendingInstallations[index]=item;SavePendingInstallations();}
@@ -67,6 +68,7 @@ public partial class MainWindow
                     if(smokeMode)await (newInstallLaunchSmoke??throw new IOException("缺少隔离安装测试数据。"))(item.Package.Path,ct);
                     else if (installer != null) await installer.Run(ct);
                     else{using var process=Process.Start(new ProcessStartInfo(item.Package.Path){UseShellExecute=true})??throw new IOException("无法跟踪安装器，请完成安装后点击“核对安装”。");await process.WaitForExitAsync(ct);}
+                    if (silent && account == PackagesKey && !exit && !quitting) MarkPackageApplied(item, true);
                 }
                 foreach(var delay in opening?InstallerRecheckDelays:new[]{0}){
                     if(delay>0){state.Stage("等待软件完成安装");await Task.Delay(delay,ct);}

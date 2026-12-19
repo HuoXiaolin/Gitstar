@@ -5,10 +5,11 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Gitstar.Desktop;
 
-// Only the selected files' names, sizes, hashes and known installer engines cross the privilege boundary.
+// Only the selected files' names, sizes, hashes known installer engines and the shortcut flag cross the privilege boundary.
 // The worker never accepts a command line, executable path, target directory or process to close.
 internal sealed record BatchInstallFile(string Name, long Size, string Sha256, string Engine)
 {
+    public bool DesktopShortcut {get;init;} = true;
     internal static BatchInstallFile From(DownloadedPackage package, string engine) =>
         new(package.AssetName, package.Size, package.Sha256.ToUpperInvariant(), engine);
 
