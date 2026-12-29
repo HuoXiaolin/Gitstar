@@ -1,4 +1,4 @@
-﻿namespace Gitstar.Core;
+namespace Gitstar.Core;
 
 public enum UsageFeature { RecentPage,LocalPage,ProjectsPage,Notifications,Settings,Tasks,CheckUpdates,Download,Publish,SourceUpload,SoftwareBinding,RepositorySearch,Rankings }
 public sealed class UsageDay
@@ -23,5 +23,5 @@ public sealed class UsageStatistics
     public void Open(DateTimeOffset now){Day(now).Opens++;Opens++;LastUsed=now;}
     public void Use(UsageFeature feature,DateTimeOffset now){if(!Enum.IsDefined(feature))return;Day(now).Actions++;Features[feature]=Features.GetValueOrDefault(feature)+1;LastUsed=now;}
     public int ActiveDaysSince(DateOnly first,DateOnly last)=>Days.Count(item=>DateOnly.TryParseExact(item.Key,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var day)&&day>=first&&day<=last&&(item.Value.Opens>0||item.Value.Actions>0));
-    public static string Label(UsageFeature feature)=>feature switch{UsageFeature.RecentPage=>"最近更新",UsageFeature.LocalPage=>"本机可更新",UsageFeature.ProjectsPage=>"我的项目",UsageFeature.Notifications=>"查看消息",UsageFeature.Settings=>"打开设置",UsageFeature.Tasks=>"查看任务",UsageFeature.CheckUpdates=>"手动检查更新",UsageFeature.Download=>"下载任务",UsageFeature.Publish=>"发布版本任务",UsageFeature.SourceUpload=>"源码上传任务",UsageFeature.SoftwareBinding=>"保存软件关联",UsageFeature.RepositorySearch=>"线上仓库搜索",UsageFeature.Rankings=>"排行榜",_=>"其他"};
+    public static string Label(UsageFeature feature)=>feature switch{UsageFeature.RecentPage=>"最近更新",UsageFeature.LocalPage=>"本机更新",UsageFeature.ProjectsPage=>"我的项目",UsageFeature.Notifications=>"查看消息",UsageFeature.Settings=>"打开设置",UsageFeature.Tasks=>"查看任务",UsageFeature.CheckUpdates=>"手动检查更新",UsageFeature.Download=>"下载任务",UsageFeature.Publish=>"发布版本任务",UsageFeature.SourceUpload=>"源码上传任务",UsageFeature.SoftwareBinding=>"保存软件关联",UsageFeature.RepositorySearch=>"线上仓库搜索",UsageFeature.Rankings=>"项目排行",_=>"其他"};
 }

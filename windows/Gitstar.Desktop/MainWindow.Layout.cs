@@ -11,6 +11,11 @@ public partial class MainWindow
         if (ModuleNavigation == null || ActualWidth <= 0) return;
         var compact = ActualWidth < 1020;
         var wrapNavigation=ActualWidth<930;
+        foreach (Button tab in ModuleNavigation.Children)
+        {
+            tab.Width = compact ? 92 : 104;
+            tab.Padding = new Thickness(compact ? 7 : 11, 8, compact ? 7 : 11, 8);
+        }
         Grid.SetRow(ModuleNavigation, wrapNavigation ? 1 : 0);
         Grid.SetColumn(ModuleNavigation, wrapNavigation ? 0 : 1);
         Grid.SetColumnSpan(ModuleNavigation, wrapNavigation ? 3 : 1);
@@ -25,15 +30,21 @@ public partial class MainWindow
         Grid.SetColumn(GroupFilter, compact ? 0 : 1);
         Grid.SetColumn(ChannelFilter, compact ? 1 : 2);
         Grid.SetColumn(SortFilter, compact ? 2 : 3);
-        Grid.SetColumnSpan(ProjectSearchHost, compact ? 3 : 1);
-        ProjectSearchHost.Margin = compact ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 12, 0);
-        Grid.SetRow(ProjectFilter, compact ? 1 : 0);
-        Grid.SetColumn(ProjectFilter, compact ? 0 : 1);
-        ProjectFilter.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
-        Grid.SetRow(ProjectToolbarActions, compact ? 1 : 0);
-        Grid.SetColumn(ProjectToolbarActions, compact ? 1 : 2);
-        Grid.SetColumnSpan(ProjectToolbarActions, compact ? 2 : 1);
-        ProjectToolbarActions.HorizontalAlignment = HorizontalAlignment.Right;
+        ArrangeModuleToolbar(ProjectSearchHost, ProjectFilter, ProjectToolbarActions, compact);
+        ArrangeModuleToolbar(RankingSearchHost, RankingFilters, RankingActions, compact);
+    }
+
+    private static void ArrangeModuleToolbar(Grid search, FrameworkElement filters, FrameworkElement actions, bool compact)
+    {
+        Grid.SetColumnSpan(search, compact ? 3 : 1);
+        search.Margin = compact ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 12, 0);
+        Grid.SetRow(filters, compact ? 1 : 0);
+        Grid.SetColumn(filters, compact ? 0 : 1);
+        filters.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        Grid.SetRow(actions, compact ? 1 : 0);
+        Grid.SetColumn(actions, compact ? 1 : 2);
+        Grid.SetColumnSpan(actions, compact ? 2 : 1);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
     }
 
     // Native layout checks use the real template and generic fixtures, including long account/version labels.
@@ -52,6 +63,12 @@ public partial class MainWindow
         var account = Bounds(AccountActions);
         if (!new[] { RecentButton, LocalButton, ProjectsButton, RankingsButton }.All(Inside) || nav.IntersectsWith(account))
             throw new IOException("Module navigation overlaps account actions or escapes the main window.");
+        var moduleNames = ModuleNavigation.Children.OfType<Button>()
+            .Select(tab => ((StackPanel)tab.Content).Children.OfType<TextBlock>().Last()).ToArray();
+        if (!moduleNames.Select(label => label.Text).SequenceEqual(new[]{"最近更新","本机更新","我的项目","项目排行"})
+            || moduleNames.Any(label => label.ActualWidth < 50)
+            || ModuleNavigation.Children.OfType<Button>().Select(tab => tab.ActualWidth).Distinct().Count() != 1)
+            throw new IOException("栏目名称或导航宽度不一致。");
         var selected = rankingsPage ? RankingsButton : projectsPage ? ProjectsButton : localPage ? LocalButton : RecentButton;
         if (new[] { RecentButton, LocalButton, ProjectsButton, RankingsButton }.Where(button => button != selected)
             .Any(button => button.Background is SolidColorBrush brush && brush.Color.A != 0))
@@ -63,6 +80,17 @@ public partial class MainWindow
             throw new IOException("Update filters overlap the actions.");
         if (ProjectsHost.IsVisible && (ProjectSearch.ActualWidth < 180 || !Inside(ProjectToolbarActions)))
             throw new IOException("Project search or actions are clipped.");
+        if (RankingsHost.IsVisible)
+        {
+            var input = Bounds(rankingSearch);
+            var filters = Bounds(RankingFilters);
+            var actions = Bounds(RankingActions);
+            if (input.Width < 180 || !Inside(RankingFilters) || !Inside(RankingActions)
+                || input.IntersectsWith(filters) || input.IntersectsWith(actions) || filters.IntersectsWith(actions)
+                || Math.Abs(input.Left-Bounds(RankingsToolbar).Left)>1 || Math.Abs(actions.Right-Bounds(RankingsToolbar).Right)>1
+                || (compact ? filters.Top<input.Bottom : Math.Abs(input.Top-filters.Top)>1))
+                throw new IOException("项目排行的搜索、筛选和操作区未按主界面布局排列。");
+        }
         IEnumerable<System.Windows.Controls.Primitives.ScrollBar> ScrollBars(DependencyObject parent)
         {
             for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
@@ -79,7 +107,7 @@ public partial class MainWindow
         {
             Width = ActualWidth, Height = ActualHeight, Compact = compact,
             NavigationVisible = true, AccountSeparated = true,
-            SearchWidth = projectsPage ? ProjectSearch.ActualWidth : Search.ActualWidth,
+            SearchWidth = rankingsPage ? rankingSearch.ActualWidth : projectsPage ? ProjectSearch.ActualWidth : Search.ActualWidth,
             FourModuleThemesPreserved = true, SlimScrollbars = true, Scrollbars = scrollbars.Length
         }));
     }

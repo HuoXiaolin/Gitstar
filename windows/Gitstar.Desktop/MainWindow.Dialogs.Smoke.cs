@@ -11,7 +11,7 @@ public partial class MainWindow
     private async Task DialogDesignSmoke(string path)
     {
         var reports=new List<object>();var colors=new[]{"#386AC6","#168673","#6557AB","#A26624"};
-        var names=new[]{"最近更新","本机可更新","我的项目","排行榜"};
+        var names=new[]{"最近更新","本机更新","我的项目","项目排行"};
         for(var page=0;page<4;page++){
             SetPageAccent(page);var expected=(Brush)Resources["Accent"];
             var width=Environment.GetCommandLineArgs().Contains("--extra-narrow")?540:Environment.GetCommandLineArgs().Contains("--narrow")?640:940;

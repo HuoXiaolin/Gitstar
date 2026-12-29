@@ -292,7 +292,7 @@ public partial class MainWindow : Window
     private void Sidebar_Changed(object sender,SelectionChangedEventArgs e){if(syncingGroups||GroupFilter==null)return;syncingGroups=true;try{GroupFilter.SelectedIndex=GroupSidebar.SelectedIndex;}finally{syncingGroups=false;}Display();}
     private void Recent_Click(object sender,RoutedEventArgs e)=>Page(false);
     private void Local_Click(object sender,RoutedEventArgs e)=>Page(true);
-    private void Page(bool local) {LeaveRankings();UseFeature(local?UsageFeature.LocalPage:UsageFeature.RecentPage);projectsPage=false;ProjectsHost.Visibility=Visibility.Collapsed;UpdatesToolbar.Visibility=UpdatesContent.Visibility=Visibility.Visible;localPage=local;if(local)model.SelectionMode=false;BatchButton.Visibility=local?Visibility.Collapsed:Visibility.Visible;SidebarColumn.Width=new GridLength(local?0:208);GroupPanel.Visibility=local?Visibility.Collapsed:Visibility.Visible;AddButton.Content=local?"自动匹配 / 批量关联":"添加项目";model.Title=local?"本机软件更新":"关注项目的新版本";model.Subtitle=local?"查看已关联软件的新版本，按需下载并安装。":"按收藏分组查看更新内容，将所需安装包保存到指定文件夹。";GroupFilter.IsEnabled=!local;SetPageAccent(local?1:0);Display();}
+    private void Page(bool local) {LeaveRankings();UseFeature(local?UsageFeature.LocalPage:UsageFeature.RecentPage);projectsPage=false;ProjectsHost.Visibility=Visibility.Collapsed;UpdatesToolbar.Visibility=UpdatesContent.Visibility=Visibility.Visible;localPage=local;if(local)model.SelectionMode=false;BatchButton.Visibility=local?Visibility.Collapsed:Visibility.Visible;SidebarColumn.Width=new GridLength(local?0:208);GroupPanel.Visibility=local?Visibility.Collapsed:Visibility.Visible;AddButton.Content=local?"自动匹配 / 批量关联":"添加项目";model.Title=local?"本机更新":"最近更新";model.Subtitle=local?"查看已关联软件的新版本，按需下载并安装。":"按收藏分组查看更新内容，将所需安装包保存到指定文件夹。";GroupFilter.IsEnabled=!local;SetPageAccent(local?1:0);Display();}
     private async void Refresh_Click(object sender,RoutedEventArgs e)=>await RefreshAsync(matchedOnly:localPage);
     private async Task Execute(string kind,string description,Func<CancellationToken,Task> work,bool background=false,string[]? resources=null,TransferState? transfer=null,CancellationToken parentToken=default,Func<string?>? parentStopReason=null)
     {
@@ -606,7 +606,7 @@ public partial class MainWindow : Window
         var sameVersion = f.Select("同版本安装包已存在时",["每次询问替换或跳过","重新下载并替换","跳过下载和安装"],settings.SameVersionDownload);
         f.Section("源码下载");
         var defaultSource = f.Check("下载附件或更新软件时，同时下载源码 ZIP",settings.DownloadSourceByDefault);
-        defaultSource.ToolTip = "适用于最近更新、排行榜、批量下载和本机更新。每次下载时也可以单独选择。";
+        defaultSource.ToolTip = "适用于最近更新、项目排行、批量下载和本机更新。每次下载时也可以单独选择。";
         var sourceLocation = ProjectText("",12,true);
         sourceLocation.TextWrapping = TextWrapping.Wrap;
         sourceLocation.Margin = new Thickness(0,0,0,6);

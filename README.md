@@ -14,10 +14,10 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 
 ### 发现值得关注的项目
 
-在顶部“排行榜”浏览趋势、新发布和热门项目，也可用仓库名片段、关键词或作者账号搜索 GitHub 公开仓库。卡片展示项目介绍、语言和 Stars，右上角爱心用于特别关注，Star 按钮用于 GitHub 关注，本地关注和分组管理在「···」菜单中。四个模块共用当前搜索词，切换到排行榜会用该词搜索 GitHub。
+在顶部「项目排行」浏览趋势项目、新建项目和热门项目，也可用仓库名片段、关键词或作者账号搜索 GitHub 公开仓库。卡片展示项目介绍、语言和 Stars，右上角爱心用于特别关注，Star 按钮用于 GitHub 关注，本地关注和分组管理在「···」菜单中。四个模块共用当前搜索词，切换到项目排行会用该词搜索 GitHub。
 
-- 趋势跟随 GitHub 官方 Trending，可切换今日、本周、本月。
-- 新发布展示近期新建的仓库，按 Stars 排序；热门关注累计 Stars。
+- 「趋势项目」按 GitHub 官方 Trending 排序，可切换今日、本周、本月。
+- 「新建项目」按 Stars 展示近 7、30 或 90 天创建的仓库。「热门项目」按累计 Stars 排序。
 - 浏览项目介绍后可复制地址、打开主页或加入关注，不必先寻找发行版本。
 
 ### 跟进收藏项目的新版本
@@ -28,18 +28,18 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 - 点亮卡片右上角的心形，将重点项目加入“特别关注”；再次点击即可移出，选择会保存在本机。
 - 查看仓库许可证和 Stars，复制项目地址或打开主页；选择最新版本，也可下载历史版本的安装包；只下载时记住上次保存的文件类型，更新时优先沿用上次手动选定并安装核对成功的包型和架构，没有对应文件时推荐适合当前电脑的文件，仍可展开更换。
 - 按最近一段时间和文件类型批量收集发行包，下载文件保留原名。
-- 默认只下载所选附件。可在「设置 → 下载与安装包 → 源码下载」开启随包下载，最近更新、排行榜、本机更新和批量下载共用此设置。下载时可临时调整。点击「仅下载源码」即可单独保存 ZIP，默认只保留最新版。例如 `Downloads\Gitstar_Source\HuoXiaolin_PureRDP.zip`。
+- 默认只下载所选附件。可在「设置 → 下载与安装包 → 源码下载」开启随包下载，最近更新、项目排行、本机更新和批量下载共用此设置。下载时可临时调整。点击「仅下载源码」即可单独保存 ZIP，默认只保留最新版。例如 `Downloads\Gitstar_Source\HuoXiaolin_PureRDP.zip`。
 - 保存安装包支持勾选多个附件、全选当前版本，依次下载并显示各文件进度；窗口底部独立显示当前选择。
 - 可勾选“下载后安装”，指定一个 EXE/MSI，其他所选文件只保存。安装后自动核对并关联新软件的实际程序位置；无法唯一识别时保留待办，方便继续检测或手动关联。
 - 新配置默认只保留最新安装包；首次下载提示实际保存目录与保留规则，可前往设置修改，此提示在本机只出现一次。
 - 建议保留一份最新安装包，便于重装和离线备用；仓库删除或发行附件下架后，仍有本地副本可用。
 - 在“任务 → 安装包管理”集中查看已下载文件，搜索、多选、继续安装、删除或导出；导出复制原文件并保留发行包原名。管理页显示当前保存规则，可直接切换保留方式、安装后清理方式和默认目录。
-- 「本机可更新」点击「全部更新」后可勾选要更新的软件。「下载待处理」也能更新全部或所选项目，删除待办只移除提醒，安装包仍可从安装包管理打开。
+- 「本机更新」点击「全部更新」后可勾选要更新的软件。「下载待处理」也能更新全部或所选项目，删除待办只移除提醒，安装包仍可从安装包管理打开。
 - 统一管理 Star、本地关注和分组，支持关注列表导入导出，以及取消关注后的历史恢复。
 
 ### 看看这台电脑的软件能否更新
 
-在“本机可更新”中，将已安装的软件或便携软件关联到 GitHub 项目，对比本机版本和远端版本，再决定什么时候更新。
+在“本机更新”中，将已安装的软件或便携软件关联到 GitHub 项目，对比本机版本和远端版本，再决定什么时候更新。
 
 - 可模糊筛选本机软件和已同步仓库，也可勾选多款软件批量搜索 GitHub。原名无结果时可用简化名称或主程序文件名补搜，候选由用户逐项确认。
 - 自动推荐仓库匹配，也可手动修正；添加便携软件时选择 EXE 或软件文件夹，再关联仓库即可，名称、版本与目录自动读取。
@@ -94,13 +94,17 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 
 以下截图由 **Gitstar 隔离演示模式**生成，仓库、软件、版本及 Stars 等均为测试数据，仅用于展示功能。点击图片可查看原图。
 
-| 最近更新 | 本机可更新 |
+| 最近更新 | 本机更新 |
 | --- | --- |
-| [![最近更新：分组浏览关注项目、查看版本并保存安装包](docs/screenshots/recent-updates.png)](docs/screenshots/recent-updates.png) | [![本机可更新：对比本机与远端版本，下载新版安装包](docs/screenshots/local-updates.png)](docs/screenshots/local-updates.png) |
+| [![最近更新：分组浏览关注项目、查看版本并保存安装包](docs/screenshots/recent-updates.png)](docs/screenshots/recent-updates.png) | [![本机更新：对比本机与远端版本，下载新版安装包](docs/screenshots/local-updates.png)](docs/screenshots/local-updates.png) |
 
-| 我的项目 | 更新发布版本 |
+| 我的项目 | 项目排行 |
 | --- | --- |
-| [![我的项目：管理源码工作区及同步发布配置](docs/screenshots/my-projects.png)](docs/screenshots/my-projects.png) | [![更新发布版本：默认简要说明，也可指定日志或手动填写](docs/screenshots/release-update.png)](docs/screenshots/release-update.png) |
+| [![我的项目：管理源码工作区及同步发布配置](docs/screenshots/my-projects.png)](docs/screenshots/my-projects.png) | [![项目排行](docs/screenshots/rankings.png)](docs/screenshots/rankings.png) |
+
+| 更新发布版本 | GitHub 消息 |
+| --- | --- |
+| [![更新发布版本](docs/screenshots/release-update.png)](docs/screenshots/release-update.png) | [![GitHub 消息](docs/screenshots/github-notifications.png)](docs/screenshots/github-notifications.png) |
 
 | 软件管理 | 深色模式 |
 | --- | --- |
@@ -110,7 +114,7 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 
 1. 准备 Windows x64 环境，并安装 **.NET Desktop Runtime 10.x**。
 2. 从 [Releases](https://github.com/HuoXiaolin/Gitstar/releases) 下载 `Gitstar-setup.exe` 安装，或直接运行单文件 `Gitstar.exe`。
-3. 登录 GitHub 同步收藏，或添加公开仓库作为本地关注；进入“本机可更新”关联软件，进入“我的项目”配置源码和发行目录。
+3. 登录 GitHub 同步收藏，或添加公开仓库作为本地关注；进入“本机更新”关联软件，进入“我的项目”配置源码和发行目录。
 
 未登录时也可以把本机软件关联到公开 GitHub 仓库并检查更新。可在批量关联中搜索仓库或粘贴地址。
 
