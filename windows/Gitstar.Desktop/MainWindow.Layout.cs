@@ -10,11 +10,12 @@ public partial class MainWindow
     {
         if (ModuleNavigation == null || ActualWidth <= 0) return;
         var compact = ActualWidth < 1020;
-        Grid.SetRow(ModuleNavigation, compact ? 1 : 0);
-        Grid.SetColumn(ModuleNavigation, compact ? 0 : 1);
-        Grid.SetColumnSpan(ModuleNavigation, compact ? 3 : 1);
-        ModuleNavigation.Margin = compact ? new Thickness(0, 10, 0, 0) : new Thickness(12, 0, 12, 0);
-        ModuleNavigation.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        var wrapNavigation=ActualWidth<930;
+        Grid.SetRow(ModuleNavigation, wrapNavigation ? 1 : 0);
+        Grid.SetColumn(ModuleNavigation, wrapNavigation ? 0 : 1);
+        Grid.SetColumnSpan(ModuleNavigation, wrapNavigation ? 3 : 1);
+        ModuleNavigation.Margin = wrapNavigation ? new Thickness(0, 6, 0, 0) : new Thickness(4, 0, 4, 0);
+        ModuleNavigation.HorizontalAlignment = wrapNavigation ? HorizontalAlignment.Left : HorizontalAlignment.Center;
         Grid.SetColumnSpan(UpdateSearchHost, compact ? 5 : 1);
         UpdateSearchHost.Margin = compact ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 12, 0);
         foreach (var control in new FrameworkElement[] { GroupFilter, ChannelFilter, SortFilter, UpdateActions })

@@ -46,7 +46,7 @@ public partial class MainWindow
         var companion = release.Assets[2];
         var mixed = release with { Tag = "v0.6.67", Assets = [betaAsset, stableAsset, companion] };
         RememberPackageSelection(mixed,DownloadPurpose.Save,[betaAsset,companion]);var stableDefault=false;
-        await ChoosePackage(new(){Release=mixed},(_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(1,[mixed])),_=>Task.FromResult<Release?>(mixed),(_,_)=>Task.FromResult<Release?>(null),null,(form,_,files,_,_)=>{stableDefault=files.SelectedItems.Cast<string>().Any(file=>file.StartsWith(stableAsset.Name+" "))&&!files.SelectedItems.Cast<string>().Any(file=>file.StartsWith(betaAsset.Name+" "));form.Close();});
+        await ChoosePackage(new(){Release=mixed},(_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(1,[mixed])),_=>Task.FromResult<Release?>(mixed),(_,_)=>Task.FromResult<Release?>(null),null,(form,_,files,_,_)=>{stableDefault=files.SelectedItems.Cast<DownloadFileRow>().Select(row=>row.ToString()).Any(file=>file.StartsWith(stableAsset.Name+" "))&&!files.SelectedItems.Cast<DownloadFileRow>().Select(row=>row.ToString()).Any(file=>file.StartsWith(betaAsset.Name+" "));form.Close();});
         var betaApp=app with{Version=betaVersion};var betaBinding=new Binding{Repository=release.Repository,AppId=app.Id,ExecutablePath=program};settings.Bindings=[betaBinding];installed=[betaApp];installedFresh=true;releases=[mixed];
         var betaPackage=packages[0] with{Tag=mixed.Tag,AssetName=betaAsset.Name,ReleaseId=mixed.Id};
         pendingInstallations=[PendingInstallationRules.Create(betaPackage,betaApp,betaBinding)];

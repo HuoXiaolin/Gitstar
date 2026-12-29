@@ -20,24 +20,39 @@ public partial class MainWindow
     private void RenderProjectAutomation(ManagedProject project,ProjectAutomation? config)
     {
         var section=ProjectSection("同步与发布");
-        if(section.Parent is System.Windows.Controls.Border surface){surface.SetResourceReference(BackgroundProperty,"AccentSoft");surface.BorderThickness=new Thickness(0);}
+        if(section.Parent is Border surface){surface.SetResourceReference(BackgroundProperty,"Background");surface.BorderThickness=new Thickness(0);}
         section.Children.Add(ProjectText(config==null?"配置源码目录、发行目录和版本号来源后，一键提交全部源码变更并发布最新安装包。":"源码："+config.SourceFolder+"\n发行："+config.ReleaseFolder,12,true));
-        if(config!=null){section.Children.Add(ProjectText("版本来源："+(config.VersionFile.Length>0?config.VersionFile:"自动读取")+"   ·   "+(config.IncludeInBatch?"参与全部发布":"仅单独发布"),11,true));if(config.SelectedAssets!=null)section.Children.Add(ProjectText("自动上传：按已保存的勾选结果，共 "+config.SelectedAssets.Count+" 个文件；可在“更新”中调整。",11,true));}
-        var actions=new WrapPanel();section.Children.Add(actions);var running=automaticPublishing.TryGetValue(project.FullName,out var state);var button=ProjectAction(actions,"同步并发布最新",()=>AutoPublishProject(project),true,ProjectWritable(project)&&!running);
+        if(config!=null){section.Children.Add(ProjectText("版本来源："+(config.VersionFile.Length>0?config.VersionFile:"自动读取")+"   ·   "+(config.IncludeInBatch?"参与全部发布":"仅单独发布"),11,true));if(config.SelectedAssets!=null)section.Children.Add(ProjectText("自动上传：按已保存的勾选结果，共 "+config.SelectedAssets.Count+" 个文件；可在“发布版本”中调整。",11,true));}
+        var actions=new WrapPanel();
+        section.Children.Add(actions);
+        var running=automaticPublishing.TryGetValue(project.FullName,out var state);
+        var configured=config!=null && Directory.Exists(config.SourceFolder) && Directory.Exists(config.ReleaseFolder);
+        var button=ProjectAction(actions,"同步并发布最新",()=>AutoPublishProject(project),true,ProjectWritable(project)&&!running);
+        button.ToolTip="按配置提交全部源码变更并同步版本、日志和附件。";
+        if (!button.IsEnabled) button.ToolTip=running?"当前项目正在同步发布。":api.ProjectWriteBlocker(project);
+        if (!configured && !running && config!=null)
+        {
+            button.Content="配置并发布";
+            button.ToolTip=ProjectWritable(project)?"检查目录和发布配置，保存后可直接发布。":api.ProjectWriteBlocker(project);
+        }
         if(running){
             button.Opacity=1;button.SetBinding(ContentControl.ContentProperty,new System.Windows.Data.Binding(nameof(TransferState.Label)){Source=state});
             var progress=new ProgressBar{Minimum=0,Maximum=100,Height=7,Margin=new Thickness(0,12,0,6)};progress.SetResourceReference(ForegroundProperty,"Accent");progress.SetBinding(ProgressBar.ValueProperty,new System.Windows.Data.Binding(nameof(TransferState.Percentage)){Source=state});progress.SetBinding(ProgressBar.IsIndeterminateProperty,new System.Windows.Data.Binding(nameof(TransferState.Indeterminate)){Source=state});section.Children.Add(progress);
             var detail=ProjectText("",12,true);detail.SetBinding(TextBlock.TextProperty,new System.Windows.Data.Binding(nameof(TransferState.Detail)){Source=state});section.Children.Add(detail);
         }
         ProjectAction(actions,"自动发布配置",()=>ProjectDialog(()=>AutomationConfigDialog(project)),enabled:!running);
-        section.Children.Add(ProjectText("按 .gitignore 提交全部变更；自动读取版本与日志。已存在相同版本时更新附件与日志，保留版本标签。",11,true));
+        ProjectAction(actions,"检查变更",()=>InspectProject(project),enabled:Workspace(project)!=null&&!running);
+        ProjectAction(actions,"同步版本",()=>SyncProjectVersions(project),enabled:api.Token.Length>0&&!running);
+        var summary=ProjectText("按 .gitignore 提交全部变更。同版本按配置处理附件与日志，保留原标签。",12,true);
+        summary.Margin=new Thickness(0,5,0,0);
+        section.Children.Add(summary);
     }
     private ProjectAutomation SuggestedAutomation(ManagedProject project)
     {
         var linked=Workspace(project);
         var config=projectAutomation.GetValueOrDefault(project.FullName)
             ??new ProjectAutomation(project.FullName,"","",Branch:linked?.Branch??project.DefaultBranch);
-        if(linked!=null&&Directory.Exists(linked.Folder))return ProjectAutomationPaths.WithSource(config,linked.Folder,project.Name);
+        if(linked!=null&&Path.IsPathFullyQualified(linked.Folder))return ProjectAutomationPaths.WithSource(config,linked.Folder,project.Name);
         return Directory.Exists(config.SourceFolder)?ProjectAutomationPaths.WithSource(config,config.SourceFolder,project.Name):config;
     }
     private void LinkReleaseDirectoryDialog(ManagedProject project,string? previewPath=null)
@@ -53,18 +68,24 @@ public partial class MainWindow
             SaveProjects();RenderProjectDetails(project);model.Status="已关联发行目录："+path;f.Close();return Task.CompletedTask;
         },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;});if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
-    private async Task<bool> InferAutomation(ManagedProject project)
+    private async Task<bool> CheckPublishWorkspace(ManagedProject project, ProjectAutomation config, CancellationToken ct)
     {
-        var key=ProjectsKey;var config=SuggestedAutomation(project);
-        if(!Directory.Exists(config.SourceFolder)||!Directory.Exists(config.ReleaseFolder))return false;
-        if(projectAutomation.TryGetValue(project.FullName,out var saved)&&config==saved)return true;
-        if(config.VersionFile.Length==0&&AutomationRules.VersionFile(config.SourceFolder,config.ReleaseFolder,project.Name).Length==0)return false;
-        try{var diagnosis=await new GitWorkspace("").Diagnose(config.SourceFolder,scanLifetime.Token);if(ProjectsKey!=key||!diagnosis.IsRoot||!ProjectRules.MatchesRemote(diagnosis.Remote,project.FullName))return false;projectAutomation[project.FullName]=config;SaveProjects();return true;}catch(IOException){return false;}
+        var git = new GitWorkspace("");
+        var repo = await ReadWithOwnershipRepair(this,git,()=>git.Diagnose(config.SourceFolder,ct),ct);
+        if (repo == null) { MarkProjectPending(project,"尚未确认 Git 仓库信任，请在项目中检查与修复。"); return false; }
+        if (!repo.IsRoot || !ProjectRules.MatchesRemote(repo.Remote,project.FullName))
+            throw new IOException("源码根目录或 origin 与当前项目不符，请在「源码与变更」重新关联。");
+        if (!Directory.Exists(config.ReleaseFolder)) throw new IOException("发行目录不可用，请重新选择发行目录。");
+        var branch = await git.Run(repo.Root,ct,"branch","--show-current");
+        if (branch.Length==0) throw new IOException("本地处于分离 HEAD 状态，请先切换到发布分支。");
+        if (config.Branch.Length>0 && config.Branch!=branch)
+            throw new IOException($"当前分支为 {branch}，配置的发布分支为 {config.Branch}。请切换分支或修改自动发布配置。");
+        return true;
     }
-    private void AutomationConfigDialog(ManagedProject project,string? previewPath=null)
+    private void AutomationConfigDialog(ManagedProject project,string? previewPath=null,Window? owner=null)
     {
         var config=SuggestedAutomation(project);var draft=config;var key=ProjectsKey;
-        var f=new Form(this,"自动发布配置",780,740);f.Label(project.FullName);
+        var f=new Form(owner??this,"自动发布配置",780,740);f.HeaderActions.Children.Add(ProjectText(project.FullName,13,true));
         if(config.ManualNotes!=null)f.Label(string.IsNullOrWhiteSpace(config.ManualNotes)?"当前使用默认简要说明，无需选择日志文件。可在“更新发布版本”中修改说明来源。":"当前使用已保存的手动更新说明。可在“更新发布版本”中修改或切换为文件；在此更改日志文件路径也会切换为文件模式。");
         if(config.SelectedAssets!=null)f.Label("当前按“更新发布版本”中保存的 "+config.SelectedAssets.Count+" 个文件选择上传，优先于附件匹配规则；修改其他配置会保留该选择。");
         var source=f.Text("源码目录",config.SourceFolder);
@@ -127,7 +148,11 @@ public partial class MainWindow
             if(publish)await AutoPublishProject(project);
             else model.Status=Directory.Exists(draft.ReleaseFolder)?"自动发布配置已保存。":"配置已保存，发布前请选择或创建发行目录。";
         }
-        f.Action("保存配置",()=>SaveConfig(false));f.Action("保存并同步发布",()=>SaveConfig(true),true);
+        f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;
+        f.Action("保存配置",()=>SaveConfig(false));
+        var publish=f.Action("保存并同步发布",()=>SaveConfig(true),true);
+        publish.IsEnabled=ProjectWritable(project);
+        if (!publish.IsEnabled) { publish.ToolTip=api.ProjectWriteBlocker(project);ToolTipService.SetShowOnDisabled(publish,true); }
         if(previewPath!=null)
         {
             if(Environment.GetCommandLineArgs().Contains("--automation-relocation"))
@@ -147,16 +172,23 @@ public partial class MainWindow
     private async Task<bool> AutoPublishProject(ManagedProject project,bool configuredOnly=false)
     {
         var key=ProjectsKey;
-        if(!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
-        if(!configuredOnly&&!await EnsureSourceGit(this))return false;
-        if(!await InferAutomation(project)){if(!configuredOnly&&ProjectsKey==key)AutomationConfigDialog(project);return false;}if(ProjectsKey!=key)return false;var config=projectAutomation[project.FullName];
-        if(!configuredOnly)
+        if (automaticPublishing.ContainsKey(project.FullName)) return false;
+        if (!ProjectWritable(project))
         {
-            var git=new GitWorkspace("");
-            var ct=scanLifetime.Token;
-            if(await ReadWithOwnershipRepair(this,git,()=>git.ReadRepositoryRoot(config.SourceFolder,ct),ct)==null)return false;
+            model.Status=api.ProjectWriteBlocker(project);
+            return false;
         }
-        if(ProjectsKey!=key||!ProjectWritable(project)||automaticPublishing.ContainsKey(project.FullName))return false;
+        if (!configuredOnly && !await EnsureSourceGit(this)) return false;
+        if (ProjectsKey!=key || automaticPublishing.ContainsKey(project.FullName)) return false;
+        var config=SuggestedAutomation(project);
+        if (configuredOnly && !config.IncludeInBatch) return false;
+        if (!configuredOnly && (!Directory.Exists(config.SourceFolder) || !Directory.Exists(config.ReleaseFolder)
+            || config.VersionFile.Length==0 && !projectAutomation.ContainsKey(project.FullName)
+            && AutomationRules.VersionFile(config.SourceFolder,config.ReleaseFolder,project.Name).Length==0))
+        {
+            AutomationConfigDialog(project);
+            return false;
+        }
         var transfer=new TransferState();transfer.Stage("等待同步发布");automaticPublishing[project.FullName]=transfer;if(selectedProject==project.FullName)RenderProjectDetails(project);var completed=false;
         try{
             await Execute("自动发布",project.FullName,async ct=>{
@@ -164,10 +196,23 @@ public partial class MainWindow
                 try{
                     void Progress(string text,long? id){transfer.Stage(text);transfer.Detail="";model.Status=project.Name+" · "+text;if(id!=null&&op.RemoteId!=id){op.RemoteId=id;SaveOperations();}}
                     void UploadProgress(ReleaseUploadProgress info){void Apply(){if(exit)return;transfer.Stage(info.Label,info.AwaitingResponse);transfer.Percentage=info.Percentage;transfer.Detail=info.Detail;model.Status=project.Name+" · "+info.Label+" · "+info.Detail;}if(Dispatcher.CheckAccess())Apply();else Dispatcher.BeginInvoke(Apply);}
+                    Progress("核对源码目录与分支",null);
+                    try
+                    {
+                        if (!await CheckPublishWorkspace(project,config,ct)) return;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        MarkProjectPending(project,ex.Message);
+                        return;
+                    }
+                    if (ProjectsKey!=key || config!=SuggestedAutomation(project))
+                        throw new IOException("账号或发布配置已改变，请核对后重新发布。");
                     await api.EnsureFreshToken(ct);var git=new GitWorkspace(api.Token);
                     var result=await ProjectAutomationService.Run(config,api,Path.Combine(store.Root,"automation-staging"),async token=>{
                         await api.EnsureFreshToken(token);git=new GitWorkspace(api.Token);var before=await git.Inspect(config.SourceFolder,token);if(!ProjectRules.MatchesRemote(before.Remote,project.FullName))throw new IOException("源码目录 origin 与项目不一致，请重新关联。");await git.EnsureIdentity(config.SourceFolder,api.CommitIdentity,token);var state=await git.AutoUpload(config.SourceFolder,project.FullName,config.Branch,token);state=await VerifySourceRemote(state,project.FullName,token);RememberWorkspace(project,state);op.Results.Add("成功：源码已同步 · "+state.Commit[..Math.Min(10,state.Commit.Length)]);SaveOperations();return state;
-                    },Progress,ct,token=>git.Run(config.SourceFolder,token,"log","-5","--pretty=format:- %s (%h)"),UploadProgress);
+                    },Progress,ct,token=>git.Run(config.SourceFolder,token,"log","-5","--pretty=format:- %s (%h)"),UploadProgress,project);
+                    if (ProjectsKey==key && !projectAutomation.ContainsKey(project.FullName)) { projectAutomation[project.FullName]=config; SaveProjects(); }
                     op.Tag=result.Tag;op.RemoteId=result.ReleaseId;op.Results.Add(result.Skipped?"成功：按配置保留同版本附件":"成功："+result.Tag+" · 上传 "+result.Uploaded+" 个，复用 "+result.Unchanged+" 个附件");
                     if(result.Release is {} verified)RememberProjectVersion(project.FullName,result.Skipped?verified:verified with{LastUploadedAt=DateTimeOffset.UtcNow,LastUploadedCount=result.Uploaded,LastReusedCount=result.Unchanged,LastAction="同步并发布"});await RefreshReleaseDirectoryStatus(project.FullName,ct);transfer.Stage("同步发布完成");completed=true;
                 }finally{automationSlots.Release();}
@@ -180,10 +225,39 @@ public partial class MainWindow
         if(batchPublishing)return;if(api.Token.Length==0){Login_Click(this,new());return;}batchPublishing=true;AllAutoPublishButton.IsEnabled=false;AllAutoPublishButton.Content="批量同步发布中…";
         try{
             if(!await EnsureSourceGit(this))return;
-            var candidates=myProjects.Where(ProjectWritable).ToArray();await RepositoryChecks.Run(candidates.Select(p=>p.FullName).ToArray(),async(name,_)=>{await InferAutomation(candidates.Single(p=>p.FullName==name));},scanLifetime.Token,4);
-            var projects=candidates.Where(p=>projectAutomation.TryGetValue(p.FullName,out var config)&&config.IncludeInBatch).ToArray();
-            if(projects.Length==0){model.Status="尚未配置参与全部发布的项目，请在项目中设置自动发布配置。";return;}
-            var results=await Task.WhenAll(projects.Select(project=>AutoPublishProject(project,true)));model.Status=$"全部同步发布结束：完成 {results.Count(value=>value)} 个，未完成 {results.Count(value=>!value)} 个；未配置、只读及未参与的项目已跳过。详情见任务记录。";
-        }finally{batchPublishing=false;AllAutoPublishButton.Content="全部同步并发布最新";AllAutoPublishButton.IsEnabled=true;}
+            var key=ProjectsKey;
+            var projects = new List<ManagedProject>();
+            var skipped = new List<string>();
+            foreach (var project in myProjects.ToArray())
+            {
+                if (!projectAutomation.ContainsKey(project.FullName) && Workspace(project)==null) continue;
+                try
+                {
+                    var config=SuggestedAutomation(project);
+                    if (!config.IncludeInBatch) continue;
+                    var reason=api.ProjectWriteBlocker(project);
+                    if (reason.Length==0 && automaticPublishing.ContainsKey(project.FullName)) reason="已在发布中";
+                    if (reason.Length==0 && !Directory.Exists(config.SourceFolder)) reason="请关联可访问的源码目录";
+                    if (reason.Length==0 && !Directory.Exists(config.ReleaseFolder)) reason="请选择发行目录";
+                    if (reason.Length>0) skipped.Add(project.Name+" · "+reason);
+                    else projects.Add(project);
+                }
+                catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+                { skipped.Add(project.Name+" · "+ex.Message); }
+            }
+            if (ProjectsKey!=key || quitting) return;
+            if (projects.Count==0 && skipped.Count==0)
+            {
+                model.Status="请在「自动发布配置」中选择参与批量发布的项目。";
+                return;
+            }
+            var results=await Task.WhenAll(projects.Select(project=>AutoPublishProject(project,true)));
+            var complete=results.Count(value=>value);
+            model.Status=$"同步发布结束，完成 {complete} 个，未完成 {results.Length-complete} 个，跳过 {skipped.Count} 个。失败原因见任务记录。"
+                + (skipped.Count>0 ? "\n"+string.Join("\n",skipped) : "");
+        }
+        catch (OperationCanceledException) { model.Status="已停止批量发布。"; }
+        catch (Exception ex) { model.Status="批量发布未完成。"+ex.Message; }
+        finally{batchPublishing=false;AllAutoPublishButton.Content="全部同步并发布最新";AllAutoPublishButton.IsEnabled=true;}
     }
 }

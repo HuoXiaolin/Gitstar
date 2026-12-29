@@ -16,6 +16,35 @@ static class ProjectChecks
         check(ProjectRules.MatchesRemote("git@github.com:owner/app.git","owner/app") && !ProjectRules.MatchesRemote("https://github.com/owner/other.git","owner/app") && !ProjectRules.MatchesRemote("https://github.com.evil/owner/app.git","owner/app"),"workspace binding requires exact GitHub remote repository");
         object Repo(int i,bool push=true,bool admin=true)=>new{full_name="owner/project"+i,description="中文项目",@private=i%2==0,default_branch="main",permissions=new{push,admin},archived=false,updated_at="2026-10-12T00:00:00Z",homepage="https://example.org"};
         HttpResponseMessage Json(object o)=>new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(o))};
+        check(ProjectRules.MatchesRemote("ssh://git@github.com/owner/app.git","owner/app")
+            && ProjectRules.MatchesRemote("https://github.com/owner/app/","owner/app")
+            && ProjectRules.MatchesRemote("git@github.com:owner/app","owner/app")
+            && !ProjectRules.MatchesRemote("ssh://git@github.com.other/owner/app.git","owner/app")
+            && !ProjectRules.MatchesRemote("https://github.com/owner/app-next","owner/app"),
+            "common GitHub SSH and HTTPS remote spellings still require an exact host and repository");
+        var expected=new ManagedProject("owner/app","",true,"main",true,true,false,DateTimeOffset.Now,Id:8);
+        using (var access=new GitHubClient(new(),new FakeHttp((request,ct)=>{
+            if (request.Method!=HttpMethod.Get) throw new Exception("Access checks must be read-only");
+            return Task.FromResult(Json(new{id=8,full_name="owner/app",@private=true,permissions=new{push=false,admin=false}}));
+        })))
+        {
+            check(access.ProjectWriteBlocker(expected).Contains("登录"),"project writes require an authenticated account");
+            access.SetCredentials(new("fixture",Scope:"public_repo"));
+            check(access.ProjectWriteBlocker(expected).Contains("重新授权") && access.ProjectWriteBlocker(expected with{Private=false}).Length==0,
+                "public-only OAuth scope distinguishes public from private access");
+            access.SetCredentials(new("fixture",Scope:"repo"));
+            check(access.ProjectWriteBlocker(expected with{Archived=true}).Contains("归档"),"archived repositories cannot be published");
+            var blocked=false;
+            try { await access.VerifyProjectWrite(expected,CancellationToken.None); }
+            catch(IOException ex) { blocked=ex.Message.Contains("读取权限"); }
+            check(blocked,"fresh permission check overrides stale cached write permission");
+            blocked=false;
+            try { access.CheckProjectWrite(expected,expected with{Id=9}); }
+            catch(IOException ex) { blocked=ex.Message.Contains("重建"); }
+            check(blocked,"same-name replacement must not receive an old project's publication");
+            access.Token="unknown-grant";
+            check(access.ProjectWriteBlocker(expected).Length==0,"unreported scopes do not override an explicit push grant");
+        }
         var pages=0;
         using(var api=new GitHubClient(new(),new FakeHttp((request,ct)=>{
             if(request.Headers.Authorization?.Parameter!="fixture-project-token")throw new Exception("Missing project authentication");

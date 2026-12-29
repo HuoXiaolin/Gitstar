@@ -156,10 +156,13 @@ public partial class MainWindow
             start.IsEnabled = selected.Length > 0;
             start.Content = jobs.Length == 1 ? "开始更新" : $"更新所选（{selected.Length}）";
             var pending = selected.Count(job => job.Pending != null);
+            var size=PackageSize(selected.Where(j=>j.Pending==null).Sum(j=>j.Asset?.Size??0));
             form.Footnote(selected.Length == 0 ? "请选择要更新的软件。" :
-                $"需下载 {selected.Length - pending} 项 · 已下载 {pending} 项" +
+                $"需下载 {selected.Length - pending} 项（{size}） · 已下载 {pending} 项" +
+                (includeSource.IsChecked==true ? " + 源码 ZIP" : "") +
                 (selected.Any(job => job.Asset is { Digest: null or "" }) ? "。部分附件未提供 SHA-256，只能核对下载大小。" : ""));
         }
+        includeSource.Click += (_,_) => SelectionChanged();
         all.Click += (_, _) =>
         {
             var choose = rows.Any(row => row.Check.IsEnabled && row.Check.IsChecked != true);

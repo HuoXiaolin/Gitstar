@@ -47,7 +47,7 @@ public record ReleaseDirectoryStatus(string Tag,int LocalCount,int? PendingCount
 public record WorkspaceDiagnosis(string Folder,string Root,string Remote)
 {
     public bool HasRepository=>Root.Length>0;
-    public bool IsRoot=>HasRepository && Root.TrimEnd('\\','/').Equals(Folder.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase);
+    public bool IsRoot=>HasRepository && ProjectAutomationPaths.SamePath(Root,Folder);
 }
 public static class ProjectRules
 {
@@ -57,7 +57,18 @@ public static class ProjectRules
         var latest=current.ToDictionary(p=>p.FullName,StringComparer.OrdinalIgnoreCase);
         return previous.Where(p=>!latest.TryGetValue(p.FullName,out var found)||!SameRepository(p,found)).Select(p=>p.FullName).ToArray();
     }
-    public static bool MatchesRemote(string remote,string repo)=>new[]{"https://github.com/"+repo,"https://github.com/"+repo+".git","git@github.com:"+repo+".git"}.Contains(remote.Trim(),StringComparer.OrdinalIgnoreCase);
+    public static bool MatchesRemote(string remote,string repo)
+    {
+        if (!Rules.ValidRepository(repo)) return false;
+        var url=remote.Trim().TrimEnd('/');
+        foreach (var prefix in new[]{"https://github.com/","git@github.com:","ssh://git@github.com/"})
+        {
+            if (!url.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)) continue;
+            var name=url[prefix.Length..];
+            return name.Equals(repo,StringComparison.OrdinalIgnoreCase) || name.Equals(repo+".git",StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
     public static List<GitChange> ParseStatus(string porcelain)
     {
         var tokens=porcelain.Split('\0');var changes=new List<GitChange>();

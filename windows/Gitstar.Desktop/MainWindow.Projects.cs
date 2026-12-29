@@ -15,6 +15,41 @@ public partial class MainWindow
     private Dictionary<string,ReleaseDirectoryStatus> releaseDirectoryStates=new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset? projectsSynced;
     private string? selectedProject;
+    private int projectTab;
+    private string? renderedProject;
+
+    private void ProjectTab_Click(object sender,RoutedEventArgs e)
+    {
+        if (sender is Button tab) ShowProjectTab(ProjectTabs.Children.IndexOf(tab));
+    }
+
+    private void ShowProjectTab(int tab,bool resetScroll=true)
+    {
+        projectTab=tab;
+        var index=0;
+        foreach(var button in ProjectTabs.Children.OfType<Button>())
+        {
+            button.Tag=index==tab ? "current" : null;
+            index++;
+        }
+        // The overview contains both the repository identity and the publish controls.
+        foreach (FrameworkElement section in ProjectDetails.Children)
+            section.Visibility=Equals(section.Tag,tab) ? Visibility.Visible : Visibility.Collapsed;
+        if(resetScroll) ProjectScroll.ScrollToTop();
+    }
+
+    private void UnlinkProjectSource(ManagedProject project)
+    {
+        if (automaticPublishing.ContainsKey(project.FullName)) throw new IOException("正在发布，请完成后再解除关联。");
+        projectWorkspaces.RemoveAll(w=>w.Repository.Equals(project.FullName,StringComparison.OrdinalIgnoreCase));
+        projectStates.Remove(project.FullName);
+        if (projectAutomation.TryGetValue(project.FullName,out var config))
+            projectAutomation[project.FullName]=config with { SourceFolder="",Branch="",IncludeInBatch=false };
+        releaseDirectoryStates.Remove(project.FullName);
+        SaveProjects();
+        RenderProjects();
+        model.Status=project.Name+" · 已解除源码关联并停止参与批量发布，本地文件已保留。";
+    }
     private string ProjectsKey=>CacheKey+"/my-projects";
     private void LoadProjects()
     {
@@ -71,7 +106,7 @@ public partial class MainWindow
         LeaveRankings();UseFeature(UsageFeature.ProjectsPage);
         projectsPage=true;model.SelectionMode=false;UpdatesToolbar.Visibility=UpdatesContent.Visibility=Visibility.Collapsed;ProjectsHost.Visibility=Visibility.Visible;
         SetPageAccent(2);
-        model.Title="我的项目工作台";model.Subtitle="管理仓库与本地源码，提交变更，发布正式版与测试版。";RenderProjects();
+        model.Title="我的项目";model.Subtitle="管理源码、检查仓库权限并发布版本。";RenderProjects();
     }
     private void ProjectFilter_Changed(object sender,RoutedEventArgs e){if(ready && projectsPage)RenderProjects();}
     private void ProjectSort_Changed(object sender,SelectionChangedEventArgs e){if(!ready)return;settings.ProjectsSort=ProjectSort.SelectedIndex==1?UpdateSort.RepositoryUpdated:UpdateSort.Published;store.Set("settings",settings);if(projectsPage)RenderProjects();}
@@ -80,10 +115,10 @@ public partial class MainWindow
         if(!projectsPage || ProjectList==null || renderingProjects)return;if(IsInBackground){QueueBackgroundMemoryReclaim();return;}renderingProjects=true;
         try{
             var query=ProjectSearch.Text.Trim();var filter=ProjectFilter.SelectedIndex;
-            var candidates=myProjects.Where(p=>(p.FullName+" "+p.Description).Contains(query,StringComparison.OrdinalIgnoreCase)).Where(p=>filter switch{1=>!p.Private,2=>p.Private,3=>Workspace(p)!=null,_=>true});var visible=ProjectTimeRules.Order(candidates,projectVersions,settings.ProjectsSort).ToList();
+            var candidates=myProjects.Where(p=>(p.FullName+" "+p.Description).Contains(query,StringComparison.OrdinalIgnoreCase)).Where(p=>filter switch{1=>!p.Private,2=>p.Private,3=>Workspace(p)!=null,4=>ProjectWritable(p),5=>!ProjectWritable(p),6=>projectAutomation.TryGetValue(p.FullName,out var config)&&config.IncludeInBatch,_=>true});var visible=ProjectTimeRules.Order(candidates,projectVersions,settings.ProjectsSort).ToList();
             model.Projects.Clear();foreach(var p in visible)model.Projects.Add(p);
             var chosen=visible.FirstOrDefault(p=>p.FullName==selectedProject)??visible.FirstOrDefault();ProjectList.SelectedItem=chosen;selectedProject=chosen?.FullName;
-            model.CountCaption="项目工作区";model.Count=$"{myProjects.Count} 个项目";CountPanel.Background=(Brush)Resources["AccentSoft"];
+            model.CountCaption=visible.Count==myProjects.Count?"全部仓库":"筛选结果";model.Count=visible.Count==myProjects.Count?$"{visible.Count} 个项目":$"{visible.Count} / {myProjects.Count} 个项目";
             RenderProjectDetails(chosen);
         }finally{renderingProjects=false;}
     }
@@ -95,17 +130,28 @@ public partial class MainWindow
     {
         var label=new TextBlock{Text=text,FontSize=size,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,9)};label.SetResourceReference(TextBlock.ForegroundProperty,muted?"Muted":"Ink");return label;
     }
-    private StackPanel ProjectSection(string title)
+    private StackPanel ProjectSection(string title,int tab=0)
     {
-        var content=new StackPanel();var heading=ProjectText(title,16);heading.FontWeight=FontWeights.SemiBold;content.Children.Add(heading);
-        var border=new Border{CornerRadius=new(14),BorderThickness=new(1),Padding=new(18),Margin=new(0,0,0,12),Child=content};border.SetResourceReference(Border.BackgroundProperty,"Surface");border.SetResourceReference(Border.BorderBrushProperty,"Edge");ProjectDetails.Children.Add(border);return content;
+        var content=new StackPanel();var heading=ProjectText(title,16);heading.FontWeight=FontWeights.SemiBold;heading.TextTrimming=TextTrimming.CharacterEllipsis;heading.TextWrapping=TextWrapping.NoWrap;heading.ToolTip=title;content.Children.Add(heading);
+        var border=new Border{Tag=tab,CornerRadius=new(10),BorderThickness=new(1),Padding=new(16,12,16,12),Margin=new(0,0,0,10),Child=content};border.SetResourceReference(Border.BackgroundProperty,"Surface");border.SetResourceReference(Border.BorderBrushProperty,"Edge");ProjectDetails.Children.Add(border);return content;
     }
     private Button ProjectAction(Panel parent,string text,Func<Task> work,bool primary=false,bool enabled=true)
     {
-        var button=new Button{Content=text,Padding=new(13,8,13,8),Margin=new(0,4,8,4),IsEnabled=enabled};
+        var button=new Button{Content=text,Padding=new(12,6,12,6),Margin=new(0,4,8,4),IsEnabled=enabled};
+        if(!enabled && ProjectList.SelectedItem is ManagedProject selected)
+        {
+            var reason=api.ProjectWriteBlocker(selected);
+            button.ToolTip=text switch
+            {
+                "项目设置" => selected.CanAdmin ? "当前有发布任务正在运行。" : "仅仓库管理员可修改项目设置。",
+                "检查变更" or "核对同步" when Workspace(selected)==null => "请先关联源码目录。",
+                _ => reason.Length>0 ? reason : "当前操作不可用，请等待正在进行的任务完成。"
+            };
+            ToolTipService.SetShowOnDisabled(button,true);
+        }
         if(!primary && text is "打开 GitHub" or "项目设置" or "打开 Releases" or "同步版本" or "日志" or "管理" or "查看任务")button.SetResourceReference(StyleProperty,"TertiaryButton");
         if(primary){button.SetResourceReference(BackgroundProperty,"Accent");button.Foreground=Brushes.White;button.BorderThickness=new(0);}
-        button.Click+=async(_,_)=>{button.IsEnabled=false;try{await work();}catch(Exception ex){DialogMessage.Show(this,ex.Message,"操作未完成");}finally{button.IsEnabled=enabled;}};parent.Children.Add(button);return button;
+        button.Click+=async(_,_)=>{button.IsEnabled=false;try{await work();}catch(OperationCanceledException)when(quitting||scanLifetime.IsCancellationRequested){}catch(Exception ex){DialogMessage.Show(this,ex.Message,"操作未完成");}finally{button.IsEnabled=enabled;}};parent.Children.Add(button);return button;
     }
     private Task ProjectDialog(Action action){action();return Task.CompletedTask;}
     private Grid ProjectAddressRow(ManagedProject project)
@@ -122,18 +168,63 @@ public partial class MainWindow
         var address=new TextBlock{Text=project.FullName,ToolTip=project.FullName,TextTrimming=TextTrimming.CharacterEllipsis,FontSize=12,VerticalAlignment=VerticalAlignment.Center};address.SetResourceReference(TextBlock.ForegroundProperty,"Muted");left.Children.Add(address);
         var facts=new RepositoryFacts{Repository=project.FullName,Metadata=project.Metadata,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};Grid.SetColumn(facts,1);row.Children.Add(facts);return row;
     }
-    private bool ProjectWritable(ManagedProject p)=>api.Token.Length>0 && p.CanPush && !p.Archived;
+    private bool ProjectWritable(ManagedProject p)=>api.ProjectWriteBlocker(p).Length==0;
     private void RenderProjectDetails(ManagedProject? project)
     {
         if(IsInBackground){QueueBackgroundMemoryReclaim();return;}
         if(ProjectDetails==null)return;ProjectDetails.Children.Clear();
-        if(project==null){var empty=ProjectSection(api.Token.Length==0?"登录后管理你的项目":"创建你的下一个项目");empty.Children.Add(ProjectText(myProjects.Count>0?"没有符合当前筛选的项目。":"同步你的 GitHub 仓库，或创建公开 / 私有项目。关联源码目录后即可检查变更、提交上传和发布版本。",13,true));var actions=new WrapPanel();empty.Children.Add(actions);ProjectAction(actions,api.Token.Length==0?"登录 GitHub":"同步项目",()=>api.Token.Length==0?ProjectDialog(()=>Login_Click(this,new())):SyncProjects(),true);ProjectAction(actions,"创建项目",()=>ProjectDialog(()=>CreateProjectDialog()));return;}
-        var p=project;var writable=ProjectWritable(p);var info=ProjectSection(p.Name);info.Children.Add(ProjectAddressRow(p));info.Children.Add(ProjectText(p.Description.Length>0?p.Description:"还没有项目说明",13,p.Description.Length==0));
-        info.Children.Add(ProjectText("项目同步："+(projectsSynced?.ToLocalTime().ToString("MM-dd HH:mm")??"尚未同步"),11,true));var infoActions=new WrapPanel();info.Children.Add(infoActions);
-        ProjectAction(infoActions,"项目设置",()=>OpenProjectSettings(p),enabled:p.CanAdmin&&api.Token.Length>0);
+        ProjectTabs.Visibility=project==null?Visibility.Collapsed:Visibility.Visible;
+        var changed=renderedProject!=project?.FullName;
+        renderedProject=project?.FullName;
+        if(project==null)
+        {
+            var filtered=myProjects.Count>0;
+            var empty=ProjectSection(filtered?"没有符合筛选条件的项目":api.Token.Length==0?"登录后管理你的项目":"同步或创建项目");
+            empty.Children.Add(ProjectText(filtered?"可清空关键词和项目筛选，返回全部仓库。":"同步 GitHub 仓库，或创建项目后关联本地源码。",13,true));
+            var actions=new WrapPanel();empty.Children.Add(actions);
+            if(filtered) ProjectAction(actions,"清除筛选",()=>ProjectDialog(()=>{ProjectFilter.SelectedIndex=0;ProjectSearch.Clear();}),true);
+            else ProjectAction(actions,api.Token.Length==0?"登录 GitHub":"同步项目",()=>api.Token.Length==0?ProjectDialog(()=>Login_Click(this,new())):SyncProjects(),true);
+            if(api.Token.Length>0)ProjectAction(actions,"创建项目",()=>ProjectDialog(()=>CreateProjectDialog()));
+            return;
+        }
+        var p=project;
+        var running=automaticPublishing.ContainsKey(p.FullName);
+        var writable=ProjectWritable(p)&&!running;
+        var info=ProjectSection(p.Name);
+        var heading=(TextBlock)info.Children[0];
+        info.Children.Clear();
+        var headline=new DockPanel { Margin=new Thickness(0,0,0,4) };
+        var infoActions=new WrapPanel();
+        DockPanel.SetDock(infoActions,Dock.Right);
+        headline.Children.Add(infoActions);
+        ProjectAction(infoActions,"检查与修复",()=>ProjectDialog(()=>ProjectHealthDialog(p)));
+        ProjectAction(infoActions,"项目设置",()=>OpenProjectSettings(p),enabled:p.CanAdmin&&api.Token.Length>0&&!running);
+        heading.FontSize=19;
+        heading.VerticalAlignment=VerticalAlignment.Center;
+        heading.Margin=new Thickness(0,0,10,0);
+        headline.Children.Add(heading);
+        info.Children.Add(headline);
+        info.Children.Add(ProjectAddressRow(p));
+        if (p.Description.Length>0)
+        {
+            var description=ProjectText(p.Description);
+            description.TextTrimming=TextTrimming.CharacterEllipsis;
+            description.TextWrapping=TextWrapping.NoWrap;
+            description.ToolTip=p.Description;
+            description.Margin=new Thickness(0);
+            info.Children.Add(description);
+        }
+        var block=api.ProjectWriteBlocker(p);
+        if (block.Length>0)
+        {
+            var warning=ProjectText(block,12);
+            warning.Margin=new Thickness(0,6,0,0);
+            warning.SetResourceReference(TextBlock.ForegroundProperty,"DangerInk");
+            info.Children.Add(warning);
+        }
         var releaseConfig=projectAutomation.ContainsKey(p.FullName)?SuggestedAutomation(p):null;
         RenderProjectAutomation(p,releaseConfig);
-        var workspace=Workspace(p);var source=ProjectSection("源码工作区");
+        var workspace=Workspace(p);var source=ProjectSection(p.Name+"   /   源码与变更",1);
         if(workspace==null)source.Children.Add(ProjectText("关联现有 Git 仓库、初始化已有源码，或克隆远程项目到电脑。",13,true));
         else{
             source.Children.Add(ProjectText(workspace.Folder,12,true));
@@ -150,26 +241,41 @@ public partial class MainWindow
                 if(state.Changes.Count>6)source.Children.Add(ProjectText($"还有 {state.Changes.Count-6} 个文件，可在提交窗口查看。",11,true));
             }else source.Children.Add(ProjectText("已关联 · 点击检查变更读取当前本地状态",13,true));
         }
-        var sourceActions=new WrapPanel();source.Children.Add(sourceActions);
-        ProjectAction(sourceActions,"更新",()=>ProjectDialog(()=>SourceDialog(p)),true,writable);
-        ProjectAction(sourceActions,"检查变更",()=>InspectProject(p),enabled:workspace!=null);
-        ProjectAction(sourceActions,"核对同步",()=>CheckProjectSync(p),enabled:workspace!=null);
-        ProjectAction(sourceActions,"切换 / 关联目录",()=>ProjectDialog(()=>LinkProjectDialog(p)));
-        ProjectAction(sourceActions,"克隆项目",()=>ProjectDialog(()=>CloneProjectDialog(p)),enabled:api.Token.Length>0);
-        if(workspace!=null)ProjectAction(sourceActions,"修复 Git 权限",()=>RepairProjectGitOwnership(p));
-        if(workspace!=null){ProjectAction(sourceActions,"打开目录",()=>ProjectDialog(()=>{if(!Directory.Exists(workspace.Folder))throw new IOException("关联目录已不存在。");WindowsServices.Open(workspace.Folder);}));ProjectAction(sourceActions,"解除关联",()=>ProjectDialog(()=>{projectWorkspaces.RemoveAll(w=>w.Repository==p.FullName);projectStates.Remove(p.FullName);SaveProjects();RenderProjectDetails(p);}));}
-        foreach(var button in sourceActions.Children.OfType<Button>()){button.Width=126;button.SetResourceReference(StyleProperty,typeof(Button));}
-        var versions=ProjectSection("版本与安装包");
+        var sourceActions=new WrapPanel();
+        source.Children.Insert(1,sourceActions);
+        if(workspace!=null)
+        {
+            ProjectAction(sourceActions,"提交并推送",()=>ProjectDialog(()=>SourceDialog(p)),true,writable);
+            ProjectAction(sourceActions,"检查变更",()=>InspectProject(p),enabled:!running);
+            ProjectAction(sourceActions,"核对同步",()=>CheckProjectSync(p),enabled:!running);
+            ProjectAction(sourceActions,"打开目录",()=>ProjectDialog(()=>WindowsServices.Open(workspace.Folder)),enabled:Directory.Exists(workspace.Folder));
+        }
+        var manageSource=new WrapPanel();
+        source.Children.Add(manageSource);
+        ProjectAction(manageSource,workspace==null?"关联源码目录":"更换源码目录",()=>ProjectDialog(()=>LinkProjectDialog(p)),workspace==null,!running);
+        ProjectAction(manageSource,"克隆项目",()=>ProjectDialog(()=>CloneProjectDialog(p)),enabled:api.Token.Length>0&&!running);
+        ProjectAction(manageSource,"检查与修复",()=>ProjectDialog(()=>ProjectHealthDialog(p)));
+        if(workspace!=null)
+        {
+            ProjectAction(manageSource,"修复 Git 权限",()=>RepairProjectGitOwnership(p),enabled:!running);
+            var unlink=ProjectAction(manageSource,"解除关联",()=>ProjectDialog(()=>{
+                if(DialogMessage.Show(this,"解除 "+p.FullName+" 的源码关联并停止参与批量发布？本地文件和发行目录会保留。","解除源码关联",MessageBoxButton.OKCancel,MessageBoxImage.Warning)==MessageBoxResult.OK)
+                    UnlinkProjectSource(p);
+            }),enabled:!running);
+            unlink.SetResourceReference(ForegroundProperty,"DangerInk");
+        }
+        var versions=ProjectSection(p.Name+"   /   版本与附件",2);
         versions.Children.Add(ProjectText(string.IsNullOrEmpty(releaseConfig?.ReleaseFolder)?"尚未关联本地发行目录。":"本地发行目录："+releaseConfig.ReleaseFolder+(Directory.Exists(releaseConfig.ReleaseFolder)?"":"（目录不存在，请重新关联）"),12,true));
         if(releaseDirectoryStates.TryGetValue(p.FullName,out var directoryState))versions.Children.Add(ProjectText(directoryState.Message.Length>0?"本地发行包核对："+directoryState.Message+"   ·   检查时间："+ProjectTimeRules.Time(directoryState.CheckedAt):$"本地版本：{directoryState.Tag}   ·   本地附件：{directoryState.LocalCount}   ·   待上传 / 替换：{directoryState.PendingCount?.ToString()??"未核对"}   ·   待校验：{directoryState.UnverifiedCount}\n附件检查时间：{ProjectTimeRules.Time(directoryState.CheckedAt)}",12,true));
         else versions.Children.Add(ProjectText("本地待上传附件尚未核对，点击“同步版本”读取当前状态。",11,true));
-        var versionActions=new WrapPanel();versions.Children.Add(versionActions);
-        ProjectAction(versionActions,"更新",()=>ProjectDialog(()=>PublishDialog(p)),true,writable);
+        var versionActions=new WrapPanel();versions.Children.Insert(1,versionActions);
+        ProjectAction(versionActions,"发布版本",()=>ProjectDialog(()=>PublishDialog(p)),true,writable);
+        if (!writable && !running) ProjectAction(versionActions,"检查与修复",()=>ProjectDialog(()=>ProjectHealthDialog(p)));
         ProjectAction(versionActions,"同步版本",()=>SyncProjectVersions(p),enabled:api.Token.Length>0);
-        ProjectAction(versionActions,"切换 / 关联目录",()=>ProjectDialog(()=>LinkReleaseDirectoryDialog(p)),enabled:!automaticPublishing.ContainsKey(p.FullName));
+        ProjectAction(versionActions,"选择发行目录",()=>ProjectDialog(()=>LinkReleaseDirectoryDialog(p)),enabled:!automaticPublishing.ContainsKey(p.FullName));
         ProjectAction(versionActions,"打开 Releases",()=>ProjectDialog(()=>WindowsServices.Open("https://github.com/"+p.FullName+"/releases")));
         if(releaseConfig!=null)ProjectAction(versionActions,"打开目录",()=>ProjectDialog(()=>{if(!Directory.Exists(releaseConfig.ReleaseFolder))throw new IOException("发行目录不存在，请重新关联。");WindowsServices.Open(releaseConfig.ReleaseFolder);}));
-        foreach(var button in versionActions.Children.OfType<Button>()){button.Width=126;button.SetResourceReference(StyleProperty,typeof(Button));}
+
         if(!projectVersions.TryGetValue(p.FullName,out var history))versions.Children.Add(ProjectText("同步后查看最近 30 个正式版、测试版及草稿。",12,true));
         else if(history.Count==0)versions.Children.Add(ProjectText("此项目还没有发布版本。",12,true));
         else foreach(var version in history){
@@ -184,8 +290,16 @@ public partial class MainWindow
             foreach(var label in labels.Children.OfType<TextBlock>())label.Margin=new Thickness(0,0,0,5);
             versions.Children.Add(row);
         }
-        var recent=operations.Where(o=>o.Repository.Equals(p.FullName,StringComparison.OrdinalIgnoreCase) || o.Description.StartsWith(p.FullName,StringComparison.OrdinalIgnoreCase)).OrderByDescending(o=>o.Updated).Take(4).ToArray();
-        if(recent.Length>0){var activity=ProjectSection("最近任务");foreach(var op in recent)activity.Children.Add(ProjectText($"{op.Updated:MM-dd HH:mm}   {op.Kind}   ·   {op.State}",12,true));var actions=new WrapPanel();activity.Children.Add(actions);ProjectAction(actions,"查看任务",()=>ProjectDialog(()=>Tasks_Click(this,new())));}
+        var recent=operations.Where(o=>o.Repository.Equals(p.FullName,StringComparison.OrdinalIgnoreCase)
+            || o.Description.Equals(p.FullName,StringComparison.OrdinalIgnoreCase)
+            || o.Description.StartsWith(p.FullName+" · ",StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(o=>o.Updated).Take(12).ToArray();
+        var activity=ProjectSection(p.Name+"   /   最近任务",3);
+        if (recent.Length==0) activity.Children.Add(ProjectText("此项目还没有任务记录。",13,true));
+        foreach(var op in recent)activity.Children.Add(ProjectText($"{op.Updated:MM-dd HH:mm}   {op.Kind}   ·   {op.State}",12,true));
+        var historyActions=new WrapPanel();activity.Children.Add(historyActions);
+        ProjectAction(historyActions,"查看任务",()=>ProjectDialog(()=>Tasks_Click(this,new())));
+        ShowProjectTab(projectTab,changed);
     }
     private async void SyncProjects_Click(object sender,RoutedEventArgs e)=>await SyncProjects();
     private async Task SyncProjects()
@@ -217,7 +331,11 @@ public partial class MainWindow
                 return;
             }
             if(!ProjectRules.MatchesRemote(state.Remote,p.FullName))throw new IOException("本地 origin 与项目不一致，请重新关联正确的仓库。");
-            state=await VerifySourceRemote(state,p.FullName,ct);RememberWorkspace(p,state);model.Status=p.Name+" · "+state.SyncSummary;
+            state=await VerifySourceRemote(state,p.FullName,ct);
+            if(Workspace(p)!=workspace) { MarkProjectPending(p,"目录已切换，已忽略旧目录的检查结果。");return; }
+            RememberWorkspace(p,state);
+            if (projectsPage && selectedProject==p.FullName) ShowProjectTab(1);
+            model.Status=p.Name+" · "+state.SyncSummary;
         },resources:["git:"+Path.GetFullPath(workspace.Folder)]);
     }
     private async Task<GitProjectState> VerifySourceRemote(GitProjectState state,string repo,CancellationToken ct)
@@ -231,14 +349,14 @@ public partial class MainWindow
     }
     private async Task SyncProjectVersions(ManagedProject p)
     {
-        await Execute("版本同步",p.FullName,async ct=>{ManagedProject current;try{current=await api.Project(p.FullName,ct);}catch(GitHubNotFoundException){InvalidateProjectCaches([p.FullName]);SaveProjects();if(selectedProject==p.FullName)RenderProjectDetails(p);throw;}if(!ProjectRules.SameRepository(p,current))InvalidateProjectCaches([p.FullName]);myProjects.RemoveAll(item=>item.FullName.Equals(p.FullName,StringComparison.OrdinalIgnoreCase));myProjects.Add(current);SaveProjects();if(selectedProject==p.FullName)RenderProjectDetails(current);await RefreshProjectVersionStatus(current,ct);SaveProjects();if(selectedProject==p.FullName)RenderProjectDetails(current);model.Status="版本与草稿已同步。";},resources:["repo:"+p.FullName]);
+        await Execute("版本同步",p.FullName,async ct=>{ManagedProject current;try{current=await api.Project(p.FullName,ct);}catch(GitHubNotFoundException){InvalidateProjectCaches([p.FullName]);SaveProjects();if(selectedProject==p.FullName)RenderProjectDetails(p);throw;}if(!ProjectRules.SameRepository(p,current))InvalidateProjectCaches([p.FullName]);myProjects.RemoveAll(item=>item.FullName.Equals(p.FullName,StringComparison.OrdinalIgnoreCase));myProjects.Add(current);SaveProjects();if(selectedProject==p.FullName)RenderProjectDetails(current);await RefreshProjectVersionStatus(current,ct);SaveProjects();if(projectsPage&&selectedProject==p.FullName){RenderProjectDetails(current);ShowProjectTab(2);}model.Status="版本与草稿已同步。";},resources:["repo:"+p.FullName]);
     }
     private void CreateProject_Click(object sender,RoutedEventArgs e)=>CreateProjectDialog();
     private void CreateProjectDialog(string? previewPath=null)
     {
         if(api.Token.Length==0){Login_Click(this,new());return;}
         var f=new Form(this,"创建项目",760,700);f.Label("所属账号："+settings.Account);var name=f.Text("项目名称");var description=f.Text("项目说明");var privateRepo=f.Check("私有项目（仅授权用户可访问）",true);var folder=f.Text("本地源码目录（可选，创建后自动准备上传）");var advanced=f.Advanced();CheckBox readme=null!;f.Into(advanced,()=>readme=f.Check("无本地源码时创建 README 初始提交"));
-        f.Action("选择源码目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true){folder.Text=d.FolderName;if(name.Text.Trim().Length==0)name.Text=Rules.SafeSegment(Path.GetFileName(d.FolderName));}return Task.CompletedTask;});
+        f.FieldAction(folder,f.Action("选择源码目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true){folder.Text=d.FolderName;if(name.Text.Trim().Length==0)name.Text=Rules.SafeSegment(Path.GetFileName(d.FolderName));}return Task.CompletedTask;}));
         f.Action("创建项目",async()=>{
             var n=name.Text.Trim();
             if(!Rules.ValidRepository("owner/"+n))throw new IOException("请填写有效的项目名称。");
@@ -301,10 +419,11 @@ public partial class MainWindow
         f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;f.EnableEditGuard();
         f.SectionNavigation(previewPath!=null&&Environment.GetCommandLineArgs().Contains("--settings-delete")?"删除项目":previewPath!=null&&Environment.GetCommandLineArgs().Contains("--settings-bottom")?"Pull Request 与合并":null);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
-    private void LinkProjectDialog(ManagedProject p)
+    private void LinkProjectDialog(ManagedProject p,Window? owner=null)
     {
-        var f=new Form(this,"源码目录",740,530);f.Label("目标项目："+p.FullName);var folder=f.Text("源码目录",Workspace(p)?.Folder??"");f.Label("选择后自动检测 Git 根目录、关联状态与初始化需求。");var advanced=f.Advanced();TextBox branch=null!;f.Into(advanced,()=>branch=f.Text("初始化分支",p.DefaultBranch.Length>0?p.DefaultBranch:"main"));
-        f.Action("选择目录",()=>{var d=new OpenFolderDialog();if(d.ShowDialog(f)==true)folder.Text=d.FolderName;return Task.CompletedTask;});
+        var f=new Form(owner??this,"源码目录",740,460);f.Label("目标项目："+p.FullName);var folder=f.Text("源码目录",Workspace(p)?.Folder??"");f.Label("选择后自动检测 Git 根目录、关联状态与初始化需求。");var advanced=f.Advanced();TextBox branch=null!;f.Into(advanced,()=>branch=f.Text("初始化分支",p.DefaultBranch.Length>0?p.DefaultBranch:"main"));
+        f.FieldAction(folder,f.Action("浏览…",()=>{var d=new OpenFolderDialog();if(Directory.Exists(folder.Text))d.InitialDirectory=folder.Text;if(d.ShowDialog(f)==true)folder.Text=d.FolderName;return Task.CompletedTask;}));
+        f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;
         f.Action("使用此目录",async()=>{if(automaticPublishing.ContainsKey(p.FullName))throw new IOException("本项目正在同步发布，请完成后再切换目录。");var state=await ResolveWorkspaceRoot(f,p,folder.Text,branch.Text.Trim(),true);if(state==null)return;RememberWorkspace(p,state);model.Status="已切换源码根目录："+state.Folder;f.Close();},true);f.ShowDialog();
     }
     private void CloneProjectDialog(ManagedProject p)
@@ -316,6 +435,6 @@ public partial class MainWindow
     private void EditDraftDialog(ManagedProject p,ProjectVersion v)
     {
         var f=new Form(this,"编辑版本草稿",760,650);f.Label(p.FullName);var tag=f.Text("版本号",SuggestedReleaseTag(p,v));f.Label("支持 1.0.0.0；这是 GitHub 版本标签，安装包文件名无需包含版本号。");var name=f.Text("版本名称",ReleaseRules.TemporaryTag(v.Tag)&&Rules.CompareVersions(v.Name,v.Name)==null?tag.Text:v.Name);var beta=f.Check("测试版",v.Prerelease);var notes=f.Text("更新日志 Markdown",v.Body,true);
-        f.Action("保存草稿",async()=>{var t=tag.Text.Trim();if(!ReleaseRules.ValidTag(t))throw new IOException("请填写有效版本号，例如 1.0.0.0。");var n=name.Text.Trim();var body=notes.Text;var pre=beta.IsChecked==true;f.Close();await Execute("项目管理",p.FullName,async ct=>{await api.EditDraft(p.FullName,v.Id,n,body,pre,ct,t);RememberProjectVersion(p.FullName,await api.ProjectVersionDetails(p.FullName,v.Id,ct));},resources:["repo:"+p.FullName]);},true);f.ShowDialog();
+        f.Action("保存草稿",async()=>{var t=tag.Text.Trim();if(!ReleaseRules.ValidTag(t))throw new IOException("请填写有效版本号，例如 1.0.0.0。");var n=name.Text.Trim();var body=notes.Text;var pre=beta.IsChecked==true;await api.VerifyProjectWrite(p,scanLifetime.Token);f.Close();await Execute("项目管理",p.FullName,async ct=>{await api.EditDraft(p.FullName,v.Id,n,body,pre,ct,t);RememberProjectVersion(p.FullName,await api.ProjectVersionDetails(p.FullName,v.Id,ct));},resources:["repo:"+p.FullName]);},true);f.ShowDialog();
     }
 }

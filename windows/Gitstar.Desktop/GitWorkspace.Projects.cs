@@ -60,7 +60,7 @@ public sealed partial class GitWorkspace
     {
         var path=Path.GetFullPath(folder);if(!Directory.Exists(path))throw new IOException("本地目录不存在。");
         var top=await ReadRepositoryRoot(path,ct);
-        if(!top.TrimEnd('\\','/').Equals(path.TrimEnd('\\','/'),StringComparison.OrdinalIgnoreCase))throw new IOException("请选择 Git 仓库根目录。");
+        if(!ProjectAutomationPaths.SamePath(top,path))throw new IOException($"请选择 Git 仓库根目录。\n所选目录 {path}\nGit 根目录 {top}");
         string branch,commit="",remote="";
         try{branch=await Run(path,ct,"symbolic-ref","--short","HEAD");}catch(IOException){branch="分离 HEAD";}
         var remotes=await Run(path,ct,"remote");if(remotes.Split('\n').Select(s=>s.Trim()).Contains("origin"))remote=await Run(path,ct,"remote","get-url","origin");

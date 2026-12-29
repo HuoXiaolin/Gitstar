@@ -31,10 +31,20 @@ public partial class MainWindow
     private void ConfigureSearch(Grid host, TextBox input)
     {
         input.MinHeight = 38;
-        input.Padding = new Thickness(12,7,34,7);
+        input.Padding = new Thickness(35,7,34,7);
+        input.ToolTip = input.ToolTip + "  ·  Ctrl+F 聚焦，Esc 清空";
+        var icon = new System.Windows.Shapes.Path {
+            Data=Geometry.Parse("M12,7 A5,5 0 1 1 2,7 A5,5 0 1 1 12,7 M10.5,10.5 L15,15"),
+            Stretch=Stretch.Uniform,Width=14,Height=14,StrokeThickness=1.5,
+            HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,
+            IsHitTestVisible=false,Margin=new Thickness(12,0,0,0)
+        };
+        icon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"Muted");
+        host.Children.Add(icon);
+        input.KeyDown+=(_,e)=>{if(e.Key==Key.Escape && input.Text.Length>0){input.Clear();e.Handled=true;}};
         var hint = host.Children.OfType<TextBlock>().Single();
         hint.FontSize = 13;
-        hint.Margin = new Thickness(13,0,10,0);
+        hint.Margin = new Thickness(36,0,10,0);
         hint.TextTrimming = TextTrimming.CharacterEllipsis;
         var clear = new Button { Content = "×", ToolTip = "清空搜索", Width = 26, Height = 26,
             MinWidth = 0, MinHeight = 0, Margin = new Thickness(0,0,6,0), Padding = new Thickness(0),
@@ -72,6 +82,13 @@ public partial class MainWindow
         rankingPeriodChoice=new ComboBox{MinWidth=108,Margin=new Thickness(8,0,0,0)};rankingPeriodChoice.SelectionChanged+=async(_,_)=>{if(rankingControls||rankingPeriodChoice.SelectedIndex<0)return;rankingPeriod=rankingPeriodChoice.SelectedIndex;rankingPage=1;rankingData=null;await LoadRankings();};DockPanel.SetDock(rankingPeriodChoice,Dock.Right);toolbar.Children.Add(rankingPeriodChoice);
         var tabs=new StackPanel{Orientation=Orientation.Horizontal};toolbar.Children.Add(tabs);foreach(var kind in new[]{RankingKind.Trending,RankingKind.New,RankingKind.Popular}){var button=new Button{Content=kind switch{RankingKind.Trending=>"趋势",RankingKind.New=>"新发布",_=>"热门"},Tag=kind,Margin=new Thickness(0,0,8,0),Padding=new Thickness(18,9,18,9)};button.Click+=async(_,_)=>{rankingKind=kind;rankingPage=1;rankingPeriod=kind==RankingKind.New?1:0;rankingQuery="";rankingSearch.Clear();rankingData=null;await LoadRankings();};tabs.Children.Add(button);rankingTabs.Add(button);}
         var searchRow=new DockPanel{Margin=new Thickness(0,0,0,14)};Grid.SetRow(searchRow,1);grid.Children.Add(searchRow);var find=new Button{Content="搜索 GitHub",Margin=new Thickness(12,0,0,0)};DockPanel.SetDock(find,Dock.Right);searchRow.Children.Add(find);var clear=new Button{Content="返回榜单",Margin=new Thickness(12,0,0,0)};rankingReturn=clear;DockPanel.SetDock(clear,Dock.Right);searchRow.Children.Add(clear);rankingSearch=new TextBox{MinHeight=38,ToolTip="支持项目名称片段、简介关键词、@作者或仓库地址"};var input=new Grid();input.Children.Add(rankingSearch);var placeholder=new TextBlock{Text="搜索 GitHub · 项目名称、关键词、@作者或仓库地址",Margin=new Thickness(12,0,8,0),VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,FontSize=12,TextTrimming=TextTrimming.CharacterEllipsis};placeholder.SetResourceReference(TextBlock.ForegroundProperty,"Muted");input.Children.Add(placeholder);rankingSearch.TextChanged+=(_,_)=>placeholder.Visibility=rankingSearch.Text.Length==0?Visibility.Visible:Visibility.Collapsed;searchRow.Children.Add(input);
+        PreviewKeyDown+=(_,e)=>{
+            if (e.Key!=Key.F || Keyboard.Modifiers!=ModifierKeys.Control) return;
+            var input=rankingsPage ? rankingSearch : projectsPage ? ProjectSearch : this.Search;
+            input.Focus();
+            input.SelectAll();
+            e.Handled=true;
+        };
         ConfigureSearch(UpdateSearchHost, this.Search);
         ConfigureSearch(ProjectSearchHost, ProjectSearch);
         ConfigureSearch(input, rankingSearch);

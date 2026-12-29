@@ -132,8 +132,20 @@ public sealed partial class GitWorkspace
     }
     internal ProcessStartInfo CreateStartInfo(string folder,params string[] args)
     {
-        gitExecutable??=locateGit();
-        if(gitExecutable==null)throw new GitUnavailableException(GitInstallation.MissingMessage);
+        if (gitExecutable==null)
+        {
+            var executable=locateGit()??throw new GitUnavailableException(GitInstallation.MissingMessage);
+            // Reject a truncated or non-executable file before Windows can block startup with an error dialog.
+            try
+            {
+                using var file=new FileStream(executable,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                if (file.Length<64 || file.ReadByte()!='M' || file.ReadByte()!='Z')
+                    throw new GitUnavailableException("选择的 git.exe 文件无效，请选择有效的 Git for Windows 程序。");
+            }
+            catch (Exception ex) when (ex is not GitUnavailableException && ex is IOException or UnauthorizedAccessException)
+            { throw new GitUnavailableException("无法读取 git.exe，请检查路径和文件访问权限。",ex); }
+            gitExecutable=executable;
+        }
         var psi=new ProcessStartInfo(gitExecutable) {WorkingDirectory=folder,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
         foreach(var option in new[]{"-c","core.quotepath=false","-c","i18n.logOutputEncoding=utf-8","-c","credential.helper=","-c","credential.interactive="+(token.Length>0?"true":"false"),"-c","core.askPass="})psi.ArgumentList.Add(option);
         foreach(var arg in args)psi.ArgumentList.Add(arg);

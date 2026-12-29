@@ -68,6 +68,40 @@ if(args.FirstOrDefault()=="--inspect-repository-search"){using var api=new GitHu
 if(args.FirstOrDefault()=="--inspect-rankings"){using var api=new GitHubClient(new());foreach(var kind in new[]{RankingKind.Trending,RankingKind.New,RankingKind.Popular,RankingKind.Search}){var page=await api.Rankings(kind,kind==RankingKind.New?1:0,1,kind==RankingKind.Search?"QuickLook":"",CancellationToken.None);Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{Kind=kind.ToString(),Count=page.Items.Count,page.Total,First=page.Items.FirstOrDefault()?.Repository.FullName}));}return;}
 var count=0;
 void Check(bool value,string label){if(!value)throw new Exception("FAIL: "+label);Console.WriteLine("PASS: "+label);count++;}
+if(args is ["--check-project-workflows"])
+{
+    var projectRoot=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"Gitstar-project-checks-"+Guid.NewGuid().ToString("N"))).FullName;
+    try
+    {
+        var inputRoot=projectRoot;
+        projectRoot=ProjectAutomationPaths.ExpandShortPath(inputRoot);
+        Check(ProjectAutomationPaths.SamePath(inputRoot,projectRoot) && !ProjectAutomationPaths.SamePath(inputRoot,projectRoot+"-other"),
+            "Git long paths and 8.3 input resolve to one directory without accepting similarly named siblings");
+        await AuthenticationChecks.Run(Check);
+        await ProjectChecks.Run(Check,projectRoot);
+        await RepositorySettingsChecks.Run(Check);
+        await WorkspaceChecks.Run(Check,projectRoot);
+        await WorkflowChecks.Run(Check,projectRoot);
+        await SourceSyncChecks.Run(Check,projectRoot);
+        await ProjectStatusChecks.Run(Check);
+        await ProjectDeletionChecks.Run(Check);
+        await ReleaseManagementChecks.Run(Check);
+        await ReleaseFileSelectionChecks.Run(Check,projectRoot);
+        await AutomationChecks.Run(Check,projectRoot);
+        Console.WriteLine($"All {count} project workflow checks passed.");
+    }
+    finally
+    {
+        var files=new EnumerationOptions { RecurseSubdirectories=true,AttributesToSkip=FileAttributes.ReparsePoint };
+        foreach (var file in Directory.EnumerateFiles(projectRoot,"*",files))
+        {
+            var attributes=File.GetAttributes(file);
+            if (attributes.HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(file,attributes & ~FileAttributes.ReadOnly);
+        }
+        Directory.Delete(projectRoot,true);
+    }
+    return;
+}
 if(args is ["--check-download-defaults"])
 {
     DownloadSelectionChecks.Run(Check);

@@ -74,7 +74,7 @@ public partial class MainWindow
         RememberPackageSelection(oldSave,DownloadPurpose.Save,[msi,notes]);
         var newerMsi=A(8,"Example-v2.0.0-x64.msi");var saveRelease=R(6,"v2.0.0",A(9,"Example-v2.0.0-x64.exe"),notes,newerMsi);
         await Pick(saveRelease,false,(form,choices,download)=>{
-            Require(choices.SelectedItems.Count==2&&choices.SelectedItems.Cast<string>().Any(item=>item.StartsWith(newerMsi.Name+" "))&&choices.SelectedItems.Cast<string>().Any(item=>item.StartsWith(notes.Name+" ")),"Save-only picker did not restore MSI and companion file");form.Close();
+            Require(choices.SelectedItems.Count==2&&choices.SelectedItems.Cast<DownloadFileRow>().Select(row=>row.ToString()).Any(item=>item.StartsWith(newerMsi.Name+" "))&&choices.SelectedItems.Cast<DownloadFileRow>().Select(row=>row.ToString()).Any(item=>item.StartsWith(notes.Name+" ")),"Save-only picker did not restore MSI and companion file");form.Close();
         });
         Require(settings.DownloadSelections.Single(item=>item.Purpose==DownloadPurpose.PortableUpdate).FileNames.Single()==gui.Name,"Save-only choice overwrote portable choice");
         File.WriteAllText(Path.ChangeExtension(path,".download-selection.json"),JsonSerializer.Serialize(new{

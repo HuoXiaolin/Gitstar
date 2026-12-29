@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 namespace Gitstar.Desktop;
@@ -14,9 +14,8 @@ public partial class MainWindow
         var soft=settings.Dark?new[]{"#26384F","#233C37","#36314F","#423727"}[page]:new[]{"#EAF0FC","#E5F3ED","#EEEBF8","#FAF0DE"}[page];
         var ink=settings.Dark?new[]{"#9FC0FF","#87D9BF","#C4BBF7","#F2C98C"}[page]:new[]{"#2F5FAA","#167560","#5D4BA0","#8B591F"}[page];
         Resources["Accent"]=UiBrush(accent);Resources["AccentSoft"]=UiBrush(soft);Resources["AccentInk"]=UiBrush(ink);Resources["ProjectSelection"]=UiBrush(soft);
-        foreach(var button in new[]{RecentButton,LocalButton,ProjectsButton,RankingsButton}){button.Background=Brushes.Transparent;button.Foreground=(Brush)Resources["Muted"];}
-        var selected=new[]{RecentButton,LocalButton,ProjectsButton,RankingsButton}[page];selected.Background=(Brush)Resources["AccentSoft"];selected.Foreground=(Brush)Resources["AccentInk"];
-        if(CountPanel!=null){CountPanel.Background=(Brush)Resources["AccentSoft"];CountPanel.BorderBrush=(Brush)Resources["Edge"];}
+        foreach(var button in new[]{RecentButton,LocalButton,ProjectsButton,RankingsButton}){button.Tag=null;button.Background=Brushes.Transparent;button.Foreground=(Brush)Resources["Muted"];}
+        var selected=new[]{RecentButton,LocalButton,ProjectsButton,RankingsButton}[page];selected.Tag="current";selected.Foreground=(Brush)Resources["AccentInk"];
     }
     private void ApplyTheme()
     {

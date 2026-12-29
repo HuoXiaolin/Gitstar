@@ -67,14 +67,14 @@ public sealed partial class GitHubClient : IDisposable
         if(response.StatusCode==HttpStatusCode.NotModified&&modifiedSince!=null)return default;
         if (!response.IsSuccessStatusCode) {
             var content=await response.Content.ReadAsStringAsync(deadline.Token);
-            var reason = response.StatusCode switch { HttpStatusCode.Unauthorized=>"登录已失效，请重新授权。", HttpStatusCode.Forbidden=>"权限不足或请求额度已用尽，请稍后重试。", HttpStatusCode.NotFound=>"仓库/版本不存在，或当前账号没有权限。", _=>$"GitHub 请求失败：{(int)response.StatusCode}" };
+            var reason = response.StatusCode switch { HttpStatusCode.Unauthorized=>"登录已失效，请重新授权。", HttpStatusCode.Forbidden=>response.Headers.Contains("X-GitHub-SSO") ? "组织要求单点登录，请在 GitHub 完成该组织的 SSO 授权后重试。" : "GitHub 拒绝此操作，请检查账号授权、仓库权限和组织策略。", HttpStatusCode.NotFound=>"仓库/版本不存在，或当前账号没有权限。", _=>$"GitHub 请求失败：{(int)response.StatusCode}" };
             if(url.StartsWith("notifications?",StringComparison.Ordinal)&&response.StatusCode==HttpStatusCode.Forbidden)reason="GitHub 消息接口不可用：请核对凭据是否支持 notifications 或 repo 权限；细粒度令牌与 GitHub App 令牌不支持此接口。可在浏览器查看消息。";
             if(response.StatusCode==(HttpStatusCode)429 || (response.StatusCode==HttpStatusCode.Forbidden
                 && (content.Contains("rate limit",StringComparison.OrdinalIgnoreCase)||response.Headers.Contains("Retry-After")||QuotaExhausted(response))))
             {
                 var retry=limit??now.AddMinutes(1);
                 if(requestToken.Length==0)RememberPublicQuota(msg.RequestUri,response,retry);
-                throw new GitHubRateLimitException(limit!=null||requestToken.Length==0?QuotaMessage(retry):reason,retry);
+                throw new GitHubRateLimitException(limit!=null||requestToken.Length==0?QuotaMessage(retry):"GitHub 请求受限，请稍后重试。",retry);
             }
             if(response.StatusCode==HttpStatusCode.NotFound)throw new GitHubNotFoundException(reason);
             throw new IOException(reason);

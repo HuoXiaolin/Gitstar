@@ -27,7 +27,16 @@ public partial class MainWindow
         var list = new StackPanel();
         var summary = new TextBlock { Margin = new Thickness(0, 0, 0, 12), TextWrapping = TextWrapping.Wrap };
         summary.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        form.Fields.Children.Add(summary);
+        var filterBar=new DockPanel { Margin=new Thickness(0,0,0,6) };
+        var filter=new ComboBox { ItemsSource=new[]{"全部任务","进行中","需要处理","已完成"},SelectedIndex=0,
+            MinWidth=138,ToolTip="按任务状态筛选" };
+        System.Windows.Automation.AutomationProperties.SetName(filter,"任务状态");
+        DockPanel.SetDock(filter,Dock.Right);
+        filterBar.Children.Add(filter);
+        summary.VerticalAlignment=VerticalAlignment.Center;
+        summary.Margin=new Thickness(0,0,8,0);
+        filterBar.Children.Add(summary);
+        form.Fields.Children.Add(filterBar);
         form.Fields.Children.Add(list);
         var empty=new StackPanel{Margin=new Thickness(0,24,0,24)};
         empty.Children.Add(new TextBlock{Text="还没有任务记录",FontSize=16,FontWeight=FontWeights.SemiBold});
@@ -64,7 +73,7 @@ public partial class MainWindow
             var metadata=new TextBlock{FontSize=12,Margin=new Thickness(0,0,12,0),VerticalAlignment=VerticalAlignment.Center};metadata.SetResourceReference(TextBlock.ForegroundProperty,"Muted");statusLine.Children.Add(metadata);
             var state=new TextBlock{FontSize=13,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center};Grid.SetColumn(state,1);statusLine.Children.Add(state);
             var detail=new TextBlock{FontSize=12,Margin=new Thickness(0,3,0,0),TextTrimming=TextTrimming.CharacterEllipsis};detail.SetResourceReference(TextBlock.ForegroundProperty,"Muted");content.Children.Add(detail);
-            var progress=new ProgressBar{Minimum=0,Maximum=100,Height=3,Margin=new Thickness(0,9,0,0),Visibility=Visibility.Collapsed};progress.SetResourceReference(Control.ForegroundProperty,"Accent");progress.SetResourceReference(Control.BackgroundProperty,"Panel");content.Children.Add(progress);
+            var progress=new ProgressBar{Minimum=0,Maximum=100,Height=4,BorderThickness=new Thickness(0),Margin=new Thickness(0,9,0,0),Visibility=Visibility.Collapsed};progress.SetResourceReference(Control.ForegroundProperty,"Accent");progress.SetResourceReference(Control.BackgroundProperty,"Panel");content.Children.Add(progress);
             var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
             Grid.SetColumn(actions, 1);
             Button Action(string text,bool quiet=false)
@@ -102,7 +111,7 @@ public partial class MainWindow
                 var project = myProjects.FirstOrDefault(p => p.FullName.Equals(operation.Repository, StringComparison.OrdinalIgnoreCase));
                 if (project == null) { model.Status = "此项目已不在当前项目列表，请先刷新项目列表。"; return; }
                 form.Close();
-                await AutoPublishProject(project, true);
+                await AutoPublishProject(project);
             };
             layout.Children.Add(actions);
             var view=new Border{Child=layout,Padding=new Thickness(0,12,0,12),BorderThickness=new Thickness(0,0,0,1)};view.SetResourceReference(Border.BorderBrushProperty,"Edge");
@@ -131,9 +140,25 @@ public partial class MainWindow
             pending.Content = $"下载待处理（{pendingCount}）";
             pending.IsEnabled = pendingCount > 0;
             pending.Visibility=pendingCount>0?Visibility.Visible:Visibility.Collapsed;
-            empty.Visibility=rows.Count==0?Visibility.Visible:Visibility.Collapsed;
+            var matching=0;
+            foreach (var row in rows.Values)
+            {
+                var op=row.Operation;
+                var active=taskCoordinator.Contains(op.Id);
+                var matches=filter.SelectedIndex switch {
+                    1=> active,
+                    2=> !active && (OperationRules.CanCancel(op)||op.State.Contains("待处理")||op.State.Contains("失败")||op.State.Contains("待核实")),
+                    3=> !active && op.State=="完成",
+                    _=> true
+                };
+                row.View.Visibility=matches ? Visibility.Visible : Visibility.Collapsed;
+                if(matches)matching++;
+            }
+            empty.Visibility=matching==0 ? Visibility.Visible : Visibility.Collapsed;
+            ((TextBlock)empty.Children[0]).Text=rows.Count==0 ? "还没有任务记录" : "当前筛选下没有任务";
+            emptyHint.Text=rows.Count==0 ? "下载、检查或发布项目后，可在这里查看进度与处理结果。" : "切换到「全部任务」查看其他状态。";
             summary.Visibility=rows.Count>0?Visibility.Visible:Visibility.Collapsed;
-            summary.Text = $"进行中 {taskCoordinator.Count} 项 · 最近 {rows.Count} 项记录 · 自动刷新";
+            summary.Text = $"进行中 {taskCoordinator.Count} 项 · 显示 {matching} / {rows.Count} 项 · 自动刷新";
             if(pauseAll!=null)pauseAll.IsEnabled=taskCoordinator.Count>0;
             foreach (var row in rows.Values)
             {
@@ -160,11 +185,16 @@ public partial class MainWindow
             }
         }
 
+        filter.SelectionChanged+=(_,_)=>Update();
         Update();
         if (previewPath != null && Environment.GetCommandLineArgs().Contains("--tasks-live"))
         {
             var added = new Operation { Kind = "下载", Description = "example/notes · Notes.zip", State = "等待执行" };
             var original = rows.Values.First().View;
+            filter.SelectedIndex=1;
+            if (rows.Values.Any(r=>(r.View.Visibility==Visibility.Visible)!=taskCoordinator.Contains(r.Operation.Id)))
+                throw new IOException("任务状态筛选异常");
+            filter.SelectedIndex=0;
             operations.Add(added);
             Update();
             if (!rows.ContainsKey(added.Id) || !rows.Values.Any(row => ReferenceEquals(row.View, original)))

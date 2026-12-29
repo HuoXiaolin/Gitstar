@@ -4,14 +4,34 @@ namespace Gitstar.Desktop;
 
 public partial class MainWindow
 {
+    private readonly SemaphoreSlim ownershipPrompt = new(1,1);
+
+    private void MarkProjectPending(ManagedProject project, string reason)
+    {
+        currentOperation.Value?.Results.Add("待处理："+reason);
+        model.Status=project.Name+" · "+reason;
+    }
+
     private async Task<T?> ReadWithOwnershipRepair<T>(Window owner, GitWorkspace git, Func<Task<T>> read,
         CancellationToken ct) where T : class
     {
         try { return await read(); }
         catch (GitOwnershipException ex)
         {
-            if (!GitOwnershipDialog(owner, git, ex, ct)) return null;
-            return await read();
+            await ownershipPrompt.WaitAsync(ct);
+            try
+            {
+                if (quitting || !owner.IsVisible) return null;
+                // A different queued project may already have resolved this trust request.
+                try { return await read(); }
+                catch (GitOwnershipException latest) when (ProjectAutomationPaths.SamePath(latest.RepositoryRoot,ex.RepositoryRoot))
+                {
+                    if (!GitOwnershipDialog(owner, git, latest, ct)) return null;
+                }
+                ct.ThrowIfCancellationRequested();
+                return await read();
+            }
+            finally { ownershipPrompt.Release(); }
         }
     }
 

@@ -96,7 +96,7 @@ public partial class MainWindow
             if (start == null) { form.Close(); return; }
             start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         });
-        var passed = transport.Sources == 2 && launches == 1 && restarts.SequenceEqual([editor.ExecutablePath]) && transport.Requests == 1
+        var passed = transport.Sources == 0 && launches == 1 && restarts.SequenceEqual([editor.ExecutablePath]) && transport.Requests == 1
             && runningChecks.Count == 2 && runningChecks.Contains(sync.ExecutablePath) && File.Exists(file)
             && File.ReadAllBytes(sync.ExecutablePath).SequenceEqual(bytes) && pendingInstallations.Count == 0
             && model.Cards.Count == 1 && model.Cards.Single().Title == skip.Name && taskCoordinator.Count == 0;
@@ -106,6 +106,7 @@ public partial class MainWindow
             WindowsServices.EnsureDesktopShortcut(skip with { Name="Editor" }, ShortcutFolder,"") ||
             WindowsServices.SoftwareInputPath(Path.Combine(ShortcutFolder,"Sync.lnk")) != sync.ExecutablePath) throw new IOException("Desktop shortcut regression");
         settings.CreateDesktopShortcut = false;
+        settings.DownloadSourceByDefault = true;
         var batchRequests = transport.Requests;
         var batchRestarts = restarts.ToArray();
         var remaining = model.Cards.Single();

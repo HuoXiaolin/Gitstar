@@ -39,12 +39,17 @@ internal static class SourceArchive
 {
     private record Receipt(string Repository, string Tag, DateTimeOffset Published, bool Preview, string Hash);
 
-    internal static string Target(string folder, Release release, bool versioned)
+    internal static string SourceFolder(string folder)
     {
-        GitHubClient.Validate(release.Repository);
         if (!Path.IsPathFullyQualified(folder)) throw new IOException("请选择完整的下载目录。");
         var root = Path.GetFullPath(folder);
         var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(root))?.FullName ?? root;
+        return Path.Combine(parent, "Gitstar_Source");
+    }
+
+    internal static string Target(string folder, Release release, bool versioned)
+    {
+        GitHubClient.Validate(release.Repository);
         var name = release.Repository.Replace('/', '_');
         if (release.Id == -1) name += "@HEAD";
         else if (versioned)
@@ -52,7 +57,7 @@ internal static class SourceArchive
             var tag = new string(release.Tag.Take(60).Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray());
             name += $"@{tag}-{release.Id}";
         }
-        return Path.Combine(parent, "Gitstar_Source", PackageRules.OriginalFileName(name + ".zip"));
+        return Path.Combine(SourceFolder(folder), PackageRules.OriginalFileName(name + ".zip"));
     }
 
     private static async Task<string> Hash(string path, CancellationToken ct)

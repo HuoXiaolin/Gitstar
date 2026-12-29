@@ -4,7 +4,7 @@ public partial class MainWindow
 {
     private void PrepareReleaseFileSelectionSmoke(ManagedProject project)
     {
-        var source=Path.Combine(store.Root,"selection-source");var folder=Path.Combine(store.Root,"selection-release");Directory.CreateDirectory(source);Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(source,"version.txt"),"1.0.0.0");
+        var source=Path.Combine(store.Root,"selection-source");var folder=Path.Combine(store.Root,"selection-release");Directory.CreateDirectory(source);Directory.CreateDirectory(folder);File.WriteAllText(Path.Combine(source,"version.txt"),AppInfo.Version);
         File.Copy(Environment.ProcessPath!,Path.Combine(folder,project.Name+".exe"));File.Copy(Environment.ProcessPath!,Path.Combine(folder,project.Name+"-setup.exe"));File.WriteAllText(Path.Combine(folder,"USAGE.md"),"fixture documentation");File.WriteAllText(Path.Combine(folder,"symbols.pdb"),"fixture symbols");
         projectAutomation[project.FullName]=new(project.FullName,source,folder,"version.txt");SaveProjects();
     }

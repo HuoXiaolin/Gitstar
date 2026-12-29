@@ -24,7 +24,7 @@ static class AutomationChecks
         var sourceCalls=0;Task<GitProjectState> Upload(CancellationToken ct){ct.ThrowIfCancellationRequested();sourceCalls++;return Task.FromResult(new GitProjectState(source,"main","https://github.com/owner/repo.git",Sha,[],""));}
         var progress=new List<string>();void Progress(string text,long? id)=>progress.Add(text);
         var uncheckedFile=Path.Combine(release,"do-not-upload.txt");await File.WriteAllTextAsync(uncheckedFile,"unchecked fixture");
-        using(var server=new AutomationServer())using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer())using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var result=await ProjectAutomationService.Run(config with{AssetPatterns="*",SelectedAssets=["app.zip"]},api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None,ct=>Task.FromResult("- fixture commit"));
             check(result.Uploaded==1&&!server.Draft&&sourceCalls==1&&server.Creates==1,"one-click flow pushes source before draft creation then uploads verifies and publishes");
             check(server.Assets.Values.Single().Name=="app.zip"&&!server.Notes.Contains("do-not-upload.txt"),"automatic publication uploads only remembered checked files even with an all-files pattern");
@@ -34,14 +34,14 @@ static class AutomationChecks
             check(repeat.Unchanged==1&&server.Uploads==1&&server.Creates==1,"repeated click reuses verified same-version assets and avoids duplicate release creation");
         }
         File.Delete(uncheckedFile);
-        using(var server=new AutomationServer{Exists=true,Tag="v1.0.0.0",Draft=false})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,Tag="v1.0.0.0",Draft=false})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             server.Add("app.zip",Encoding.UTF8.GetBytes("old"));var result=await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(server.Tag=="v1.0.0.0"&&result.Tag==server.Tag&&server.Creates==0,"same numeric version reuses existing tag spelling without moving or recreating the tag");
             check(server.Events.FindIndex(e=>e.StartsWith("upload:"))<server.Events.FindIndex(e=>e.StartsWith("delete:"))&&server.Events.Last().StartsWith("publish:"),"replacement asset is uploaded and verified before removing old asset and updating release notes");
             check(server.Assets.Count==1&&server.Assets.Values.Single().Name=="app.zip","temporary upload name becomes final filename without leaving duplicate attachments");
         }
         var usage=Path.Combine(release,"使用说明.md");await File.WriteAllTextAsync(usage,"中文使用说明");var usageSha=Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(usage)));var sums=Path.Combine(release,"SHA256SUMS.txt");await File.WriteAllTextAsync(sums,usageSha+"  使用说明.md\n");var originalSums=await File.ReadAllBytesAsync(sums);
-        using(var server=new AutomationServer{NormalizeNames=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{NormalizeNames=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var result=await ProjectAutomationService.Run(config with{AssetPatterns="*.zip;*.md;SHA256SUMS.txt"},api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             var remoteUsage=server.Assets.Values.Single(item=>item.Name=="USAGE.md");var remoteSums=Encoding.UTF8.GetString(server.Assets.Values.Single(item=>item.Name=="SHA256SUMS.txt").Data);
             check(result.Version=="1.0.0.0"&&result.Tag=="1.0.0.0"&&!server.Draft&&remoteSums.Contains(usageSha+"  USAGE.md")&&Convert.ToHexString(SHA256.HashData(remoteUsage.Data))==usageSha,"GitHub filename normalization is avoided without changing version and uploaded checksums match renamed usage asset");
@@ -50,52 +50,52 @@ static class AutomationChecks
             check(repeat.Unchanged==3&&server.Uploads==3,"repeating compatible-name upload reuses existing assets instead of duplicate filename failures");
         }
         File.Delete(sums);File.Delete(usage);
-        using(var server=new AutomationServer{Exists=true,Tag="untagged-abcd",ReleaseName="1.0.0.0"})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,Tag="untagged-abcd",ReleaseName="1.0.0.0"})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var result=await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(result.ReleaseId==100&&server.Creates==0&&result.Tag=="1.0.0.0"&&server.Tag=="1.0.0.0"&&!server.Draft,"unique same-version temporary draft is resumed and assigned four-part tag while preserving release ID");
         }
-        using(var server=new AutomationServer{Exists=true,FailUpload=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,FailUpload=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             server.Add("app.zip",Encoding.UTF8.GetBytes("old"));var failed=false;try{await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){failed=true;}
             check(failed&&server.Deletes==0&&server.Assets.Values.Single().Name=="app.zip","failed replacement upload preserves existing published installer");
         }
-        using(var server=new AutomationServer{Exists=true,Draft=false})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,Draft=false})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var sha=Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(Path.Combine(release,"app.zip"))));var pendingName="gitstar-pending-"+sha[..16].ToLowerInvariant()+"-app.zip";
             server.Add("app.zip",Encoding.UTF8.GetBytes("old"));server.Add(pendingName,[]);var pending=server.Assets.Values.Last();server.Assets[pending.Id]=pending with{State="starter"};var message="";
             try{await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException error){message=error.Message;}
             check(message.Contains(pendingName)&&message.Contains("starter")&&message.Contains("管理发布包")&&message.Contains("其他位置")&&server.Deletes==0&&server.Uploads==0&&server.Publishes==0&&server.Assets.Count==2&&server.Assets[pending.Id].State=="starter","incomplete pending upload reports actionable recovery while preserving old and temporary assets without uploading again");
         }
-        using(var server=new AutomationServer{Exists=true,CorruptUpload=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,CorruptUpload=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             server.Add("app.zip",Encoding.UTF8.GetBytes("old"));var failed=false;try{await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){failed=true;}
             check(failed&&server.Deletes==0&&server.Assets.Values.Any(a=>a.Name=="app.zip"),"remote digest mismatch prevents removal of old installer");
         }
-        using(var stop=new CancellationTokenSource())using(var server=new AutomationServer{Exists=true,CancelAfterDelete=stop})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var stop=new CancellationTokenSource())using(var server=new AutomationServer{Exists=true,CancelAfterDelete=stop})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             server.Add("app.zip",Encoding.UTF8.GetBytes("old"));var stopped=false;try{await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,stop.Token);}catch(OperationCanceledException){stopped=true;}
             server.CancelAfterDelete=null;var recovered=await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(stopped&&recovered.Uploaded==1&&server.Uploads==1&&server.Assets.Values.Single().Name=="app.zip","retry after cancellation between old removal and rename recovers verified temporary asset without another upload");
         }
-        using(var server=new AutomationServer{Exists=true,Immutable=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,Immutable=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var before=sourceCalls;var rejected=false;try{await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){rejected=true;}
             check(rejected&&sourceCalls==before&&server.Uploads==0,"immutable release is detected before source push or attachment changes");
         }
-        using(var server=new AutomationServer{Exists=true,Tag="2.0.0",Draft=false})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true,Tag="2.0.0",Draft=false})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var before=sourceCalls;var rejected=false;try{await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){rejected=true;}
             check(rejected&&sourceCalls==before&&server.Creates==0,"older local build cannot replace GitHub latest release");
         }
-        using(var server=new AutomationServer{Exists=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{Exists=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var result=await ProjectAutomationService.Run(config with{ReplaceSameVersion=false},api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(result.Skipped&&server.Uploads==0&&server.Publishes==0,"optional same-version source-only setting does not modify release assets or notes");
         }
-        using(var server=new AutomationServer{FailCreateResponse=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{FailCreateResponse=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var result=await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(result.ReleaseId==100&&server.Creates==1&&!server.Draft,"uncertain draft creation response is reconciled by current tag without a duplicate release");
         }
-        using(var server=new AutomationServer{NoDigest=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{NoDigest=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(server.Downloads==1,"digest-less upload is fully downloaded once and final verification reuses the same asset identity");
             await ProjectAutomationService.Run(config,api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);
             check(server.Downloads==2&&server.Uploads==1,"a new publish attempt rechecks remote content without uploading unchanged assets");
         }
-        using(var server=new AutomationServer{NoDigest=true})using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer{NoDigest=true})using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var bytes=Encoding.UTF8.GetBytes("verified content");var sha=Convert.ToHexString(SHA256.HashData(bytes));server.Add("app.zip",bytes);var item=server.Assets.Values.Single();var verified=new HashSet<string>();
             JsonElement Metadata(long id,string name,string? digest=null,string state="uploaded",long? size=null)=>JsonSerializer.SerializeToElement(new{id,name,digest,state,size=size??bytes.Length});
             check(await api.AutomationAssetMatches("owner/repo",Metadata(item.Id,item.Name),bytes.Length,sha,CancellationToken.None,verified)&&server.Downloads==1,"first digest-less asset verification reads complete content");
@@ -106,12 +106,12 @@ static class AutomationChecks
             check(!await api.AutomationAssetMatches("owner/repo",Metadata(replacement.Id,replacement.Name),bytes.Length,sha,CancellationToken.None,verified)&&server.Downloads==2,"same-size replacement with new asset ID must be downloaded and corrupt content fails");
             check(!await api.AutomationAssetMatches("owner/repo",Metadata(replacement.Id,replacement.Name),bytes.Length,sha,CancellationToken.None,verified)&&server.Downloads==3,"failed content verification is never cached");
         }
-        using(var server=new AutomationServer())using(var api=new GitHubClient(new(),server.Handler)){
+        using(var server=new AutomationServer())using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){
             var before=sourceCalls;var rejected=false;try{await ProjectAutomationService.Run(config with{NotesFile="missing.md"},api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){rejected=true;}
             check(rejected&&sourceCalls==before&&server.Creates==0,"missing configured release notes fail before source or release mutations");
         }
         check(!Directory.EnumerateDirectories(Path.Combine(root,"stage")).Any(),"completed failed and cancelled flows clean only their temporary local snapshots");
-        var badManifest=Path.Combine(release,"SHA256SUMS.txt");await File.WriteAllTextAsync(badManifest,new string('0',64)+"  app.zip\n");using(var server=new AutomationServer())using(var api=new GitHubClient(new(),server.Handler)){var before=sourceCalls;var rejected=false;try{await ProjectAutomationService.Run(config with{AssetPatterns="*.zip;SHA256SUMS.txt"},api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){rejected=true;}check(rejected&&sourceCalls==before&&server.Uploads==0,"mixed or unfinished release build fails checksum manifest verification before source push");}File.Delete(badManifest);
+        var badManifest=Path.Combine(release,"SHA256SUMS.txt");await File.WriteAllTextAsync(badManifest,new string('0',64)+"  app.zip\n");using(var server=new AutomationServer())using(var api=new GitHubClient(new(),server.Handler){Token="fixture"}){var before=sourceCalls;var rejected=false;try{await ProjectAutomationService.Run(config with{AssetPatterns="*.zip;SHA256SUMS.txt"},api,Path.Combine(root,"stage"),Upload,Progress,CancellationToken.None);}catch(IOException){rejected=true;}check(rejected&&sourceCalls==before&&server.Uploads==0,"mixed or unfinished release build fails checksum manifest verification before source push");}File.Delete(badManifest);
         var gitFolder=Path.Combine(root,"git-source");Directory.CreateDirectory(gitFolder);var git=new GitWorkspace("");await git.Initialize(gitFolder,"owner/repo","main",CancellationToken.None);await git.Run(gitFolder,CancellationToken.None,"config","--local","user.name","Fixture");await git.Run(gitFolder,CancellationToken.None,"config","--local","user.email","fixture@example.invalid");await File.WriteAllTextAsync(Path.Combine(gitFolder,".gitignore"),"ignored.txt\n");await File.WriteAllTextAsync(Path.Combine(gitFolder,"tracked.txt"),"first");await git.Run(gitFolder,CancellationToken.None,"add","--","tracked.txt");await File.WriteAllTextAsync(Path.Combine(gitFolder,"new.txt"),"new");await File.WriteAllTextAsync(Path.Combine(gitFolder,"ignored.txt"),"ignored");var committed=await git.AutoCommit(gitFolder,"owner/repo","main",CancellationToken.None);var tracked=await git.Run(gitFolder,CancellationToken.None,"ls-tree","-r","--name-only","HEAD");
         check(committed.Commit.Length==40&&tracked.Contains("new.txt")&&tracked.Contains("tracked.txt")&&!tracked.Contains("ignored.txt")&&committed.Changes.Count==0,"automatic commit includes staged and unstaged source files while honoring .gitignore");
         var repeated=await git.AutoCommit(gitFolder,"owner/repo","main",CancellationToken.None);check(repeated.Commit==committed.Commit,"unchanged source does not create an empty automatic commit");

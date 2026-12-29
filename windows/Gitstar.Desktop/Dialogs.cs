@@ -5,6 +5,8 @@ namespace Gitstar.Desktop;
 
 public sealed class Form : Window
 {
+    public static readonly System.Windows.Input.RoutedCommand ClearSearch=new(nameof(ClearSearch),typeof(Form));
+    private readonly List<TextBox> searchFields=[];
     public StackPanel Fields {get;}=new();
     private readonly Border surface;
     private readonly ScrollViewer scroll;
@@ -25,19 +27,26 @@ public sealed class Form : Window
     public WrapPanel Buttons {get;}=new() {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
     public Form(Window owner,string title,double width=660,double height=650)
     {
+        PreviewKeyDown+=(_,e)=>{
+            if (e.Key==System.Windows.Input.Key.F && System.Windows.Input.Keyboard.Modifiers==System.Windows.Input.ModifierKeys.Control
+                && searchFields.FirstOrDefault(t=>t.IsVisible && t.IsEnabled && !t.IsReadOnly) is {} search)
+            {
+                search.Focus();search.SelectAll();e.Handled=true;
+            }
+        };
         Owner=owner; Title="Gitstar · "+title; Width=width; Height=Math.Min(height,700); MinWidth=440; MinHeight=300; WindowStartupLocation=WindowStartupLocation.CenterOwner; FontFamily=owner.FontFamily;FontSize=13;UseLayoutRounding=true;SnapsToDevicePixels=true;
         Resources.MergedDictionaries.Add(owner.Resources);Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Gitstar;component/DialogStyles.xaml",UriKind.Relative)});
         // Each dialog keeps the module that opened it, including nested dialogs.
         foreach(var key in new[]{"Accent","AccentSoft","AccentInk","ProjectSelection"})if(owner.TryFindResource(key) is Brush brush)Resources[key]=brush;
         SetResourceReference(BackgroundProperty,"Background");SetResourceReference(ForegroundProperty,"Ink");Icon=owner.Icon;
         layout=new Grid();layout.SetResourceReference(Panel.BackgroundProperty,"Background");layout.RowDefinitions.Add(new(){Height=GridLength.Auto});layout.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});layout.RowDefinitions.Add(new(){Height=GridLength.Auto});
-        var header=new Grid {Margin=new Thickness(24,19,24,14)};header.ColumnDefinitions.Add(new());header.ColumnDefinitions.Add(new(){Width=GridLength.Auto});header.RowDefinitions.Add(new(){Height=GridLength.Auto});header.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        var header=new Grid {Margin=new Thickness(22,14,22,12)};header.ColumnDefinitions.Add(new());header.ColumnDefinitions.Add(new(){Width=GridLength.Auto});header.RowDefinitions.Add(new(){Height=GridLength.Auto});header.RowDefinitions.Add(new(){Height=GridLength.Auto});
         heading=new TextBlock{Text=title,FontSize=20,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,16,0)};header.Children.Add(heading);Grid.SetColumn(HeaderActions,1);header.Children.Add(HeaderActions);layout.Children.Add(header);
         SourceInitialized+=(_,_)=>WindowsServices.FitWindow(this,false);
         scroll=new ScrollViewer{Content=Fields,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,0,6,0)};surface=new Border {Margin=new Thickness(18,0,18,0),Padding=new Thickness(18),CornerRadius=new CornerRadius(12),BorderThickness=new Thickness(1),Child=scroll};surface.SetResourceReference(Border.BackgroundProperty,"Surface");surface.SetResourceReference(Border.BorderBrushProperty,"Edge");
         Grid.SetRow(surface,1);layout.Children.Add(surface);
         var footerLayout=new Grid();footerLayout.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});footerLayout.ColumnDefinitions.Add(new(){Width=GridLength.Auto});footerLayout.RowDefinitions.Add(new(){Height=GridLength.Auto});footerLayout.RowDefinitions.Add(new(){Height=GridLength.Auto});footnote=new TextBlock{FontSize=12,LineHeight=18,TextWrapping=TextWrapping.Wrap,HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,16,0)};footnote.SetResourceReference(TextBlock.ForegroundProperty,"Muted");footerLayout.Children.Add(footnote);Grid.SetColumn(Buttons,1);footerLayout.Children.Add(Buttons);
-        footer=new Border{BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(24,10,24,12),Margin=new Thickness(0,12,0,0),Child=footerLayout};footer.SetResourceReference(Border.BorderBrushProperty,"Edge");Grid.SetRow(footer,2);layout.Children.Add(footer);Content=layout;
+        footer=new Border{BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(20,8,20,12),Margin=new Thickness(0,10,0,0),Child=footerLayout};footer.SetResourceReference(Border.BorderBrushProperty,"Edge");Grid.SetRow(footer,2);layout.Children.Add(footer);Content=layout;
         updateChrome=()=>{
             var width=layout.ActualWidth>0?layout.ActualWidth:Width;var available=Math.Max(120,width-footer.Padding.Left-footer.Padding.Right);
             var actionWidth=Buttons.Children.OfType<FrameworkElement>().Where(item=>item.Visibility==Visibility.Visible).Sum(item=>item.DesiredSize.Width);
@@ -54,7 +63,21 @@ public sealed class Form : Window
     }
     public TextBox Text(string label,string value="",bool multiline=false)
     {
-        FieldLabel(label);var box=new TextBox {Text=value,Margin=new Thickness(0,6,0,12),FontSize=13,AcceptsReturn=multiline,TextWrapping=multiline?TextWrapping.Wrap:TextWrapping.NoWrap,MinHeight=multiline?100:36,VerticalScrollBarVisibility=multiline?ScrollBarVisibility.Auto:ScrollBarVisibility.Hidden};Fields.Children.Add(box);editControls.Add(box);return box;
+        FieldLabel(label);var box=new TextBox {Text=value,Margin=new Thickness(0,6,0,12),FontSize=13,AcceptsReturn=multiline,TextWrapping=multiline?TextWrapping.Wrap:TextWrapping.NoWrap,MinHeight=multiline?100:36,VerticalScrollBarVisibility=multiline?ScrollBarVisibility.Auto:ScrollBarVisibility.Hidden};
+        System.Windows.Automation.AutomationProperties.SetName(box,label);
+        if(!multiline && label.StartsWith("搜索",StringComparison.Ordinal))
+        {
+            searchFields.Add(box);
+            box.Style=(Style)FindResource("DialogSearchField");
+            box.ToolTip="Ctrl+F 聚焦，Esc 清空本次搜索";
+            box.CommandBindings.Add(new System.Windows.Input.CommandBinding(ClearSearch,(_,_)=>{box.Clear();box.Focus();},
+                (_,e)=>e.CanExecute=!box.IsReadOnly&&box.Text.Length>0));
+            box.PreviewKeyDown+=(_,e)=>{
+                if(e.Key==System.Windows.Input.Key.Escape && box.Text.Length>0 && !box.IsReadOnly)
+                {box.Clear();e.Handled=true;}
+            };
+        }
+        Fields.Children.Add(box);editControls.Add(box);return box;
     }
     public void Label(string label){var text=new TextBlock {Text=label,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,9),FontSize=12,LineHeight=19};text.SetResourceReference(TextBlock.ForegroundProperty,"Muted");Fields.Children.Add(text);}
     private void FieldLabel(string label)=>Fields.Children.Add(new TextBlock {Text=label,TextWrapping=TextWrapping.Wrap,LineHeight=20,FontWeight=FontWeights.Medium,Margin=new Thickness(0,5,0,0),FontSize=13});
@@ -62,7 +85,7 @@ public sealed class Form : Window
     public void SectionNavigation(string? previewSection=null)
     {
         if(sections.Count<2||hasNavigation)return;hasNavigation=true;
-        var aliases=Title=="Gitstar · 设置"?new Dictionary<string,string>{{"安装包管理","下载与安装包"},{"下载与更新","下载与安装包"},{"自动检查","检查与消息"},{"消息提醒","检查与消息"},{"开机静默启动","网络与启动"}}:new Dictionary<string,string>();
+        var aliases=Title=="Gitstar · 设置"?new Dictionary<string,string>{{"源码下载","下载与安装包"},{"安装包管理","下载与安装包"},{"下载与更新","下载与安装包"},{"自动检查","检查与消息"},{"消息提醒","检查与消息"},{"开机静默启动","网络与启动"}}:new Dictionary<string,string>();
         string Group(string title)=>aliases.GetValueOrDefault(title,title);
         var grid=new Grid();var navColumn=new ColumnDefinition{Width=new GridLength(170)};grid.ColumnDefinitions.Add(navColumn);grid.ColumnDefinitions.Add(new());var nav=new StackPanel{Margin=new Thickness(4,6,12,6)};grid.Children.Add(new ScrollViewer{Content=nav,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});surface.Child=null;surface.Padding=new Thickness(0);surface.BorderThickness=new Thickness(0);surface.SetResourceReference(Border.BackgroundProperty,"Background");var pageSurface=new Border{Child=scroll,Padding=new Thickness(18),CornerRadius=new CornerRadius(12),BorderThickness=new Thickness(1)};pageSurface.SetResourceReference(Border.BackgroundProperty,"Surface");pageSurface.SetResourceReference(Border.BorderBrushProperty,"Edge");Grid.SetColumn(pageSurface,1);grid.Children.Add(pageSurface);surface.Child=grid;
         var children=Fields.Children.Cast<UIElement>().ToArray();Fields.Children.Clear();var intro=new StackPanel();Fields.Children.Add(intro);var host=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Stretch};Fields.Children.Add(host);
@@ -119,7 +142,7 @@ public sealed class Form : Window
         if(actions.Length>4){
             var secondary=actions.LastOrDefault(b=>!primaryActions.Contains(b)&&b!=close);
             var overflow=actions.Where(b=>!primaryActions.Contains(b)&&b!=close&&b!=secondary).ToArray();
-            var menu=new ContextMenu();foreach(var original in overflow){original.Visibility=Visibility.Collapsed;var item=new MenuItem{Header=original.Content};item.SetBinding(IsEnabledProperty,new System.Windows.Data.Binding(nameof(IsEnabled)){Source=original});item.Click+=(_,_)=>original.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));menu.Items.Add(item);}
+            var menu=new ContextMenu();foreach(var original in overflow){original.Visibility=Visibility.Collapsed;var item=new MenuItem();item.SetBinding(MenuItem.HeaderProperty,new System.Windows.Data.Binding(nameof(Button.Content)){Source=original});item.SetBinding(IsEnabledProperty,new System.Windows.Data.Binding(nameof(IsEnabled)){Source=original});item.Click+=(_,_)=>original.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));menu.Items.Add(item);}
             var more=new Button{Content="更多操作",ContextMenu=menu,Margin=new Thickness(8,4,0,0),Padding=new Thickness(13,7,13,7)};more.Click+=(_,_)=>{menu.PlacementTarget=more;menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Top;menu.IsOpen=true;};Buttons.Children.Insert(0,more);
         }
         foreach(var primary in primaryActions.Where(b=>Buttons.Children.Contains(b)).ToArray()){Buttons.Children.Remove(primary);Buttons.Children.Add(primary);}
@@ -132,9 +155,11 @@ public sealed class Form : Window
         if(source!=null)form.Action("打开发布页",()=>{WindowsServices.Open(source.AbsoluteUri);return Task.CompletedTask;});
         form.Action("关闭",()=>{form.Close();return Task.CompletedTask;});form.ShowDialog();
     }
-    public void RenderPreview(string path)=>ContentRendered+=(_,_)=>Dispatcher.BeginInvoke(()=>{
+    public void RenderPreview(string path)=>ContentRendered+=(_,_)=>Dispatcher.BeginInvoke(()=>CapturePreview(path),System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    internal void CapturePreview(string path)
+    {
         UpdateLayout();if(sections.Count>0)File.WriteAllText(Path.ChangeExtension(path,".navigation.json"),JsonSerializer.Serialize(new{Selected=selectedSection,Offset=scroll.VerticalOffset,Maximum=scroll.ScrollableHeight}));var root=(FrameworkElement)Content;var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(root);var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));using(var stream=File.Create(path))encoder.Save(stream);Close();
-    },System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+    }
 }
 
 public static class DialogMessage

@@ -12,7 +12,7 @@ public partial class MainWindow
     private sealed class DownloadPick : Observable
     {
         public ReleaseDownload Item {get;init;}=null!;
-        public string Label=>$"{Item.Release.Repository} · {Item.Release.Tag}  /  {Item.Asset.Name}  ·  {Item.Asset.Size/1048576.0:F1} MB";
+        public string Label=>$"{Item.Release.Repository} · {Item.Release.Tag}  /  {Item.Asset.Name}  ·  {SizeText(Item.Asset)}";
         private bool selected=true;
         public bool Selected {get=>selected;set=>Set(ref selected,value);}
     }
@@ -24,7 +24,7 @@ public partial class MainWindow
         var current=model.Cards.Select(c=>c.Repository).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var all=RepositoryChecks.Targets(false,repositories,settings).Where(r=>!settings.HiddenRepositories.Contains(r,StringComparer.OrdinalIgnoreCase)).ToArray();
         var f=new Form(this,"批量下载发行包",900,780);var rows=new ObservableCollection<DownloadPick>();var closed=false;var scanning=false;string? scanId=null;
-        f.Label("收集所选时间段内的全部已发布版本，按格式选择附件。只保存文件，不启动安装器；保留所选全部版本，不参与自动安装包清理。可在任务中分别暂停或取消。");
+        f.Label("按时间、项目和格式筛选附件。批量下载只保存文件，所选版本均保留，不自动安装或清理。");
         var options=new Grid();for(var i=0;i<3;i++)options.ColumnDefinitions.Add(new());f.Fields.Children.Add(options);
         var panes=Enumerable.Range(0,3).Select(i=>{var panel=new StackPanel{Margin=new Thickness(0,0,i<2?14:0,0)};Grid.SetColumn(panel,i);options.Children.Add(panel);return panel;}).ToArray();
         ComboBox period=null!,scope=null!,channel=null!;
@@ -36,21 +36,39 @@ public partial class MainWindow
         var secondary=new Grid();secondary.ColumnDefinitions.Add(new(){Width=new GridLength(2,GridUnitType.Star)});secondary.ColumnDefinitions.Add(new());f.Fields.Children.Add(secondary);var left=new StackPanel{Margin=new Thickness(0,0,14,0)};var right=new StackPanel();Grid.SetColumn(right,1);secondary.Children.Add(left);secondary.Children.Add(right);
         TextBox custom=null!;ComboBox duplicate=null!;f.Into(left,()=>custom=f.Text("其他格式（逗号分隔，可留空）",string.Join(", ",settings.BulkDownloadExtensions.Except(suffixes,StringComparer.OrdinalIgnoreCase))));f.Into(right,()=>duplicate=f.Select("同版本文件",["下载前统一询问","重新下载并替换","跳过已有文件"],settings.SameVersionDownload));
         var folder=f.Text("保存目录",settings.DownloadFolder);
+        f.FieldAction(folder,f.Action("浏览…",()=>{var dialog=new OpenFolderDialog{Title="选择下载目录"};if(Directory.Exists(folder.Text))dialog.InitialDirectory=folder.Text;if(dialog.ShowDialog(f)==true)folder.Text=dialog.FolderName;return Task.CompletedTask;}));
         var conditions=new StackPanel();foreach(var child in f.Fields.Children.Cast<UIElement>().Skip(1).ToArray()){f.Fields.Children.Remove(child);conditions.Children.Add(child);}var conditionPanel=new Expander{Header="下载条件",IsExpanded=true,Content=conditions,Margin=new Thickness(0,0,0,10)};f.Fields.Children.Add(conditionPanel);
         var includeSource=f.Check(settings.KeepLatestSource ? "同时下载源码 ZIP（每个仓库仅下载所选的最新版本）" : "同时下载源码 ZIP（同一版本只下载一次）",settings.DownloadSourceByDefault);
         var summary=new TextBlock{Text="点击“读取发行包”生成清单，默认选中全部匹配附件。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,10)};summary.SetResourceReference(TextBlock.ForegroundProperty,"Muted");f.Fields.Children.Add(summary);
         var list=new ListBox{ItemsSource=rows,Height=210,BorderThickness=new Thickness(1),ItemContainerStyle=(Style)f.FindResource("SourceChangeRow")};list.SetResourceReference(Control.BackgroundProperty,"Surface");list.SetResourceReference(Control.ForegroundProperty,"Ink");list.SetResourceReference(Control.BorderBrushProperty,"Edge");ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
         var checkFactory=new FrameworkElementFactory(typeof(CheckBox));var labelFactory=new FrameworkElementFactory(typeof(TextBlock));labelFactory.SetBinding(TextBlock.TextProperty,new UiBinding("Label"));labelFactory.SetValue(TextBlock.TextWrappingProperty,TextWrapping.Wrap);checkFactory.AppendChild(labelFactory);checkFactory.SetBinding(CheckBox.IsCheckedProperty,new UiBinding("Selected"){Mode=BindingMode.TwoWay});checkFactory.SetValue(FrameworkElement.MarginProperty,new Thickness(6,6,6,6));list.ItemTemplate=new DataTemplate{VisualTree=checkFactory};VirtualizingStackPanel.SetVirtualizationMode(list,VirtualizationMode.Recycling);f.Fields.Children.Add(list);
-        Button? read=null,start=null;var scanComplete=false;
+        Button? read=null,start=null,toggle=null;
+        var scanComplete=false;
+        var choosing=false;
         string[] Formats()=>BulkDownloadRules.Extensions(formatChecks.Where(c=>c.IsChecked==true).Select(c=>c.Content.ToString()!).Concat(custom.Text.Split([',','，',';','；',' '],StringSplitOptions.RemoveEmptyEntries)));
-        void Selection(){if(start!=null)start.IsEnabled=!scanning&&scanComplete&&rows.Any(r=>r.Selected);}
+        void Selection()
+        {
+            if (choosing || start==null || toggle==null) return;
+            var selected=rows.Where(r=>r.Selected).ToArray();
+            start.IsEnabled=!scanning&&scanComplete&&selected.Length>0;
+            start.Content=selected.Length>0 ? $"下载所选（{selected.Length}）" : "下载所选";
+            list.Visibility=rows.Count>0 ? Visibility.Visible : Visibility.Collapsed;
+            toggle.Visibility=rows.Count>0 ? Visibility.Visible : Visibility.Collapsed;
+            toggle.Content=selected.Length==rows.Count?"清空选择":"全选附件";
+            toggle.IsEnabled=!scanning&&scanComplete;
+            var size=PackageSize(selected.Sum(r=>r.Item.Asset.Size));
+            f.Footnote(scanning ? "正在读取发行记录…" : !scanComplete ? "选择条件后，先读取发行包。" :
+                rows.Count==0 ? "没有匹配的附件，请调整下载条件。" :
+                $"已选 {selected.Length} / {rows.Count} 个附件 · {size}" + (includeSource.IsChecked==true&&selected.Length>0?" + 源码 ZIP":""));
+        }
+        includeSource.Click+=(_,_)=>Selection();
         void Invalidate(){if(scanning)return;scanComplete=false;rows.Clear();conditionPanel.IsExpanded=true;summary.Text="条件已变更，请重新读取发行包。";Selection();}
         void SetScanning(bool value){scanning=value;foreach(var control in new Control[]{period,scope,channel,custom,folder,duplicate}.Concat(formatChecks))control.IsEnabled=!value;if(read!=null)read.IsEnabled=!value;Selection();}
         void Populate(IEnumerable<ReleaseDownload> items){rows.Clear();foreach(var item in items){var row=new DownloadPick{Item=item};row.PropertyChanged+=(_,_)=>Selection();rows.Add(row);}scanComplete=true;conditionPanel.Header=$"下载条件 · 最近 {BulkDownloadRules.Days[period.SelectedIndex]} 天 · {string.Join(" / ",Formats())}";conditionPanel.IsExpanded=false;Selection();}
         async Task Read(){
             var extensions=Formats();if(extensions.Length==0)throw new IOException("请至少选择一种文件格式。");var names=scope.SelectedIndex==0?current:all;if(names.Length==0)throw new IOException("当前范围没有项目，请切换范围或先同步关注列表。");
             var days=BulkDownloadRules.Days[period.SelectedIndex];var selectedChannel=channel.SelectedIndex;var now=DateTimeOffset.UtcNow;var found=new List<Release>();var failures=new List<string>();var completed=0;var finished=false;
-            SetScanning(true);rows.Clear();summary.Text=$"正在读取 {names.Length} 个项目的发行记录…";
+            rows.Clear();scanComplete=false;SetScanning(true);summary.Text=$"正在读取 {names.Length} 个项目的发行记录…";
             try{await Execute("发行包读取",$"最近 {days} 天 · {names.Length} 个项目",async ct=>{
                 var operation=currentOperation.Value!;scanId=operation.Id;
                 await RepositoryChecks.Run(names,async(repo,token)=>{try{found.AddRange(await api.ReleasesInPeriod(repo,now.AddDays(-days),now,token));}catch(Exception ex)when(ex is not OperationCanceledException&&ex is not GitHubRateLimitException){failures.Add(repo+"："+ex.Message);operation.Results.Add("待处理："+repo+" · "+ex.Message);}finally{completed++;if(!closed)summary.Text=$"正在读取 {completed}/{names.Length} 个项目…";}},ct);
@@ -61,8 +79,14 @@ public partial class MainWindow
             }finally{scanId=null;if(!closed)SetScanning(false);}
         }
         foreach(var control in new[]{period,scope,channel})control.SelectionChanged+=(_,_)=>Invalidate();foreach(var control in formatChecks){control.Checked+=(_,_)=>Invalidate();control.Unchecked+=(_,_)=>Invalidate();}custom.TextChanged+=(_,_)=>Invalidate();
-        read=f.Action("读取发行包",Read);f.Action("全选 / 清空",()=>{var select=rows.Any(r=>!r.Selected);foreach(var row in rows)row.Selected=select;return Task.CompletedTask;});
-        f.Action("选择目录",()=>{var dialog=new OpenFolderDialog{Title="选择下载目录"};if(dialog.ShowDialog(f)==true)folder.Text=dialog.FolderName;return Task.CompletedTask;});
+        read=f.Action("读取发行包",Read);
+        toggle=f.Action("全选附件",()=>{
+            var select=rows.Any(r=>!r.Selected);
+            choosing=true;
+            try { foreach(var row in rows)row.Selected=select; }
+            finally { choosing=false;Selection(); }
+            return Task.CompletedTask;
+        });
         start=f.Action("下载所选",()=>{
             var selected=rows.Where(r=>r.Selected).Select(r=>r.Item).ToArray();if(selected.Length==0)return Task.CompletedTask;var root=Path.GetFullPath(folder.Text);
             var conflicts=PackageRules.OriginalNameConflicts(selected);if(conflicts.Length>0){DialogMessage.Show(f,"所选附件包含不同项目或版本的同名文件：\n\n"+string.Join("\n",conflicts.Take(10))+"\n\n保留 Release 原名时无法同时放在同一目录，请取消部分勾选，或分批保存到不同目录。","同名安装包");return Task.CompletedTask;}

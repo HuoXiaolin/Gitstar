@@ -112,8 +112,31 @@ public static class ProjectAutomationPaths
                relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? null : relative;
     }
 
-    public static bool SamePath(string left, string right) =>
-        IsNamed(Path.TrimEndingDirectorySeparator(left), Path.TrimEndingDirectorySeparator(right));
+    public static bool SamePath(string left, string right)
+    {
+        left=Path.TrimEndingDirectorySeparator(left);
+        right=Path.TrimEndingDirectorySeparator(right);
+        if (IsNamed(left,right)) return true;
+        // Git for Windows returns long names even when the picker supplied an 8.3 path.
+        return (left.Contains('~') || right.Contains('~')) && IsNamed(ExpandShortPath(left),ExpandShortPath(right));
+    }
+
+    public static string ExpandShortPath(string path)
+    {
+        if (!OperatingSystem.IsWindows() || !path.Contains('~') || !Path.IsPathFullyQualified(path) || path.Any(char.IsControl)) return path;
+        // A parent can be traversable without granting enumeration of its descendants.
+        // Only ask Windows to expand the prefix that actually uses a short name.
+        var end=path.IndexOfAny(['\\','/'],path.LastIndexOf('~'));
+        var prefix=end<0 ? path : path[..end];
+        var size=GetLongPathName(prefix,null,0);
+        if (size is 0 or > 32768) return path;
+        var buffer=new System.Text.StringBuilder((int)size);
+        var length=GetLongPathName(prefix,buffer,size);
+        return length>0 && length<size ? buffer.ToString()+path[prefix.Length..] : path;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint="GetLongPathNameW", CharSet=System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling=true)]
+    private static extern uint GetLongPathName(string path, System.Text.StringBuilder? buffer, uint length);
 
     private static bool IsNamed(string left, string right) => left.Equals(right, StringComparison.OrdinalIgnoreCase);
 }

@@ -70,16 +70,30 @@ public partial class MainWindow
                     source.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 else form.Close();
             });
-        if (selection.SourcePath != SourceArchive.Target(selection.Root,previous,true)) throw new IOException("默认同时下载源码异常");
-        settings.DownloadSourceByDefault = false;
-        var noSource = await ChoosePackage(RankingDownloadCard(current.Repository), (_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(1,[current])),
+        if (selection.SourcePath != null || new Settings().DownloadSourceByDefault) throw new IOException("默认应仅下载附件");
+        settings.DownloadSourceByDefault = true;
+        var withSource = await ChoosePackage(card, (_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(2,[current, previous])),
             _=>Task.FromResult<Release?>(current), (_,_)=>Task.FromResult<Release?>(null), null,
-            (form,_,_,_,download) => {
-                if (form.FindName("IncludeSource") is System.Windows.Controls.CheckBox { IsChecked: false })
+            (form,versions,_,_,download) => {
+                versions.SelectedIndex = 1;
+                if (form.FindName("IncludeSource") is System.Windows.Controls.CheckBox { IsChecked: true })
                     download.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 else form.Close();
             });
-        if (noSource == null || noSource.SourcePath != null) throw new IOException("关闭源码下载异常");
+        if (withSource == null || withSource.SourcePath != SourceArchive.Target(withSource.Root,previous,true))
+            throw new IOException("开启随包下载后未选择历史版本源码");
+        var noSource = await ChoosePackage(RankingDownloadCard(current.Repository), (_,_)=>Task.FromResult(new GitHubClient.DownloadVersionPage(1,[current])),
+            _=>Task.FromResult<Release?>(current), (_,_)=>Task.FromResult<Release?>(null), null,
+            (form,_,_,_,download) => {
+                if (form.FindName("IncludeSource") is System.Windows.Controls.CheckBox { IsChecked: true } checkbox)
+                {
+                    checkbox.IsChecked = false;
+                    download.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                }
+                else form.Close();
+            });
+        if (noSource == null || noSource.SourcePath != null || !settings.DownloadSourceByDefault) throw new IOException("临时关闭源码影响全局选项");
+        settings.DownloadSourceByDefault = false;
         var zipPath = Path.Combine(store.Root,"Gitstar_Source","HuoXiaolin_PureRDP.zip");
         if (sourceChoice?.SourcePath != zipPath || sourceChoice.Assets.Count != 0 || !new Settings().KeepLatestSource
             || SourceArchive.Target(settings.DownloadFolder,empty,true) == zipPath) throw new IOException("源码选择异常");
