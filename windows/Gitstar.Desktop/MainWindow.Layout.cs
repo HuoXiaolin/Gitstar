@@ -21,30 +21,31 @@ public partial class MainWindow
         Grid.SetColumnSpan(ModuleNavigation, wrapNavigation ? 3 : 1);
         ModuleNavigation.Margin = wrapNavigation ? new Thickness(0, 6, 0, 0) : new Thickness(4, 0, 4, 0);
         ModuleNavigation.HorizontalAlignment = wrapNavigation ? HorizontalAlignment.Left : HorizontalAlignment.Center;
-        Grid.SetColumnSpan(UpdateSearchHost, compact ? 5 : 1);
-        UpdateSearchHost.Margin = compact ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 12, 0);
-        foreach (var control in new FrameworkElement[] { GroupFilter, ChannelFilter, SortFilter, UpdateActions })
-            Grid.SetRow(control, compact ? 1 : 0);
-        UpdatesToolbar.ColumnDefinitions[0].Width = compact ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        UpdatesToolbar.ColumnDefinitions[3].Width = compact ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        Grid.SetColumn(GroupFilter, compact ? 0 : 1);
-        Grid.SetColumn(ChannelFilter, compact ? 1 : 2);
-        Grid.SetColumn(SortFilter, compact ? 2 : 3);
-        ArrangeModuleToolbar(ProjectSearchHost, ProjectFilter, ProjectToolbarActions, compact);
-        ArrangeModuleToolbar(RankingSearchHost, RankingFilters, RankingActions, compact);
+        ArrangeToolbar(UpdateSearchHost, UpdateActions, compact);
+        ArrangeToolbar(ProjectSearchHost, ProjectToolbarActions, compact);
+        ArrangeToolbar(RankingSearchHost, RankingActions, compact);
     }
 
-    private static void ArrangeModuleToolbar(Grid search, FrameworkElement filters, FrameworkElement actions, bool compact)
+    // Reserve the same six slots in every module, independent of text and visibility.
+    private static void ArrangeToolbar(Grid search, Grid actions, bool compact)
     {
-        Grid.SetColumnSpan(search, compact ? 3 : 1);
+        if (actions.ColumnDefinitions.Count == 0)
+        {
+            foreach (var width in new[] { 140, 120, 120, 120, 120, 112 })
+                actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width, GridUnitType.Star) });
+            foreach (Control control in actions.Children)
+            {
+                control.MinWidth = 0;
+                control.Height = 38;
+                control.Margin = new Thickness(0, 0, Grid.GetColumn(control) == 5 ? 0 : 8, 0);
+            }
+        }
+        Grid.SetColumnSpan(search, compact ? 2 : 1);
         search.Margin = compact ? new Thickness(0, 0, 0, 8) : new Thickness(0, 0, 12, 0);
-        Grid.SetRow(filters, compact ? 1 : 0);
-        Grid.SetColumn(filters, compact ? 0 : 1);
-        filters.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         Grid.SetRow(actions, compact ? 1 : 0);
-        Grid.SetColumn(actions, compact ? 1 : 2);
+        Grid.SetColumn(actions, compact ? 0 : 1);
         Grid.SetColumnSpan(actions, compact ? 2 : 1);
-        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        actions.Width = compact ? double.NaN : actions.ColumnDefinitions.Sum(column => column.Width.Value);
     }
 
     // Native layout checks use the real template and generic fixtures, including long account/version labels.
@@ -73,24 +74,23 @@ public partial class MainWindow
         if (new[] { RecentButton, LocalButton, ProjectsButton, RankingsButton }.Where(button => button != selected)
             .Any(button => button.Background is SolidColorBrush brush && brush.Color.A != 0))
             throw new IOException("An inactive navigation item retained a selected-looking background.");
-        if (UpdatesToolbar.IsVisible && (Search.ActualWidth < 180 || !Inside(UpdateActions)))
-            throw new IOException("Update search or actions are clipped.");
-        var visibleFilters = new FrameworkElement[] { GroupFilter, ChannelFilter, SortFilter }.Where(item => item.IsVisible).ToArray();
-        if (UpdatesToolbar.IsVisible && visibleFilters.Any(item => !Inside(item) || Bounds(item).IntersectsWith(Bounds(UpdateActions))))
-            throw new IOException("Update filters overlap the actions.");
-        if (ProjectsHost.IsVisible && (ProjectSearch.ActualWidth < 180 || !Inside(ProjectToolbarActions)))
-            throw new IOException("Project search or actions are clipped.");
-        if (RankingsHost.IsVisible)
+        var (toolbar, input, actions) = rankingsPage ? (RankingsToolbar, rankingSearch, RankingActions)
+            : projectsPage ? (ProjectsToolbar, ProjectSearch, ProjectToolbarActions) : (UpdatesToolbar, Search, UpdateActions);
+        var field = Bounds(input);
+        var buttons = Bounds(actions);
+        if (field.Width < 180 || !Inside(actions) || field.IntersectsWith(buttons)
+            || Math.Abs(field.Left-Bounds(toolbar).Left)>1 || Math.Abs(buttons.Right-Bounds(toolbar).Right)>1
+            || (compact ? buttons.Top<field.Bottom : Math.Abs(field.Top-buttons.Top)>1))
+            throw new IOException("搜索框与操作区位置异常。");
+        var controls = actions.Children.OfType<Control>().Where(item => item.IsVisible).OrderBy(Grid.GetColumn).ToArray();
+        var slot = 0;
+        foreach (var control in controls)
         {
-            var input = Bounds(rankingSearch);
-            var filters = Bounds(RankingFilters);
-            var actions = Bounds(RankingActions);
-            if (input.Width < 180 || !Inside(RankingFilters) || !Inside(RankingActions)
-                || input.IntersectsWith(filters) || input.IntersectsWith(actions) || filters.IntersectsWith(actions)
-                || Math.Abs(input.Left-Bounds(RankingsToolbar).Left)>1 || Math.Abs(actions.Right-Bounds(RankingsToolbar).Right)>1
-                || (compact ? filters.Top<input.Bottom : Math.Abs(input.Top-filters.Top)>1))
-                throw new IOException("项目排行的搜索、筛选和操作区未按主界面布局排列。");
+            if (Grid.GetColumn(control) != slot || !Inside(control) || Math.Abs(Bounds(control).Top-buttons.Top)>1)
+                throw new IOException("工具栏按钮重叠、缺失或错位："+control.Name);
+            slot += Grid.GetColumnSpan(control);
         }
+        if (slot!=6) throw new IOException("工具栏缺少操作按钮。");
         IEnumerable<System.Windows.Controls.Primitives.ScrollBar> ScrollBars(DependencyObject parent)
         {
             for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
@@ -107,7 +107,7 @@ public partial class MainWindow
         {
             Width = ActualWidth, Height = ActualHeight, Compact = compact,
             NavigationVisible = true, AccountSeparated = true,
-            SearchWidth = rankingsPage ? rankingSearch.ActualWidth : projectsPage ? ProjectSearch.ActualWidth : Search.ActualWidth,
+            SearchWidth = field.Width, SearchX = field.X, SearchY = field.Y, ActionsX = buttons.X, ActionsY = buttons.Y, RefreshX = Bounds(controls.Last()).X, RefreshWidth = controls.Last().ActualWidth,
             FourModuleThemesPreserved = true, SlimScrollbars = true, Scrollbars = scrollbars.Length
         }));
     }

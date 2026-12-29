@@ -318,7 +318,18 @@ public partial class MainWindow
             RankingKind.Popular=>"查看 GitHub 热门项目，按累计 Stars 排序。",
             _=>"搜索 GitHub 公开仓库，支持项目名、关键词和作者账号。"
         };
-        rankingReturn.Visibility=rankingKind==RankingKind.Search?Visibility.Visible:Visibility.Collapsed;rankingControls=true;rankingPeriodChoice.ItemsSource=rankingKind==RankingKind.New?new[]{"近 7 天","近 30 天","近 90 天"}:new[]{"今日","本周","本月"};rankingPeriodChoice.SelectedIndex=rankingPeriod;rankingPeriodChoice.Visibility=rankingKind is RankingKind.Trending or RankingKind.New?Visibility.Visible:Visibility.Collapsed;rankingControls=false;
+        rankingReturn.Visibility=rankingKind==RankingKind.Search?Visibility.Visible:Visibility.Collapsed;
+        rankingControls=true;
+        rankingPeriodChoice.ItemsSource=rankingKind switch
+        {
+            RankingKind.New => new[]{"近 7 天","近 30 天","近 90 天"},
+            RankingKind.Popular => new[]{"全部时间"},
+            _ => new[]{"今日","本周","本月"}
+        };
+        rankingPeriodChoice.SelectedIndex=rankingPeriod;
+        rankingPeriodChoice.Visibility=rankingKind==RankingKind.Search?Visibility.Collapsed:Visibility.Visible;
+        rankingPeriodChoice.IsEnabled=rankingKind!=RankingKind.Popular;
+        rankingControls=false;
         foreach(var button in rankingTabs){var selected=(RankingKind)button.Tag==rankingKind;button.SetResourceReference(Control.BackgroundProperty,selected?"AccentSoft":"Surface");button.SetResourceReference(Control.ForegroundProperty,selected?"AccentInk":"Ink");}
         rankingCards.Children.Clear();
         foreach(var item in rankingData?.Items??[]){
@@ -389,11 +400,27 @@ public partial class MainWindow
         await CheckRankingSearchFeedback(path, transport);
         if (Search.Text != "@new-fixture" || ProjectSearch.Text != Search.Text) throw new IOException("排行榜关键词同步失败");
         var beforeSwitch = transport.SearchRequests;
+        var positions = new Dictionary<string, double[]>();
+        void MeasureToolbar(string page, TextBox input, Grid buttons)
+        {
+            UpdateLayout();
+            var controls = buttons.Children.OfType<Control>().Where(c=>c.IsVisible).OrderBy(Grid.GetColumn).ToArray();
+            var values = new[] { input, controls.First(), controls.Last() }.SelectMany(c=>{
+                var point=c.TranslatePoint(new Point(),this);
+                return new[]{point.X, point.Y, c.ActualWidth, c.ActualHeight};
+            }).ToArray();
+            if (positions.Count>0 && !values.SequenceEqual(positions.First().Value))
+                throw new IOException("切换栏目时搜索框或操作按钮发生偏移："+page);
+            positions.Add(page,values);
+        }
         Page(false);
+        MeasureToolbar("recent",Search,UpdateActions);
         Projects_Click(this,new RoutedEventArgs());
+        MeasureToolbar("projects",ProjectSearch,ProjectToolbarActions);
         ProjectSearch.Text = "desk";
         if (Search.Text != "desk" || rankingSearch.Text != "desk") throw new IOException("项目关键词同步失败");
         Page(true);
+        MeasureToolbar("local",Search,UpdateActions);
         if (Search.Text != "desk" || transport.SearchRequests != beforeSwitch) throw new IOException("本机筛选意外联网");
         Rankings_Click(this,new RoutedEventArgs());
         if (rankingLoad != null) await rankingLoad;
@@ -404,15 +431,20 @@ public partial class MainWindow
         if (rankingLoad != null) await rankingLoad;
         if (rankingQuery != "sync-b" || transport.SearchRequests != beforeSwitch+1) throw new IOException("连续输入没有合并搜索");
         UpdateLayout();
-        var searchWidth = rankingSearch.ActualWidth;
+        MeasureToolbar("search",rankingSearch,RankingActions);
         if (rankingReturn.Visibility != Visibility.Visible || rankingPeriodChoice.Visibility != Visibility.Collapsed)
             throw new IOException("搜索状态的榜单操作异常。");
         Search.Clear();
         if (ProjectSearch.Text != "" || rankingSearch.Text != "") throw new IOException("清空搜索未同步");
         Page(false);var left=!rankingsPage&&RankingsHost.Visibility==Visibility.Collapsed;Projects_Click(this,new RoutedEventArgs());var projects=!rankingsPage&&projectsPage;rankingsPage=true;projectsPage=false;UpdatesToolbar.Visibility=UpdatesContent.Visibility=ProjectsHost.Visibility=Visibility.Collapsed;RankingsHost.Visibility=Visibility.Visible;rankingKind=RankingKind.Trending;rankingPeriod=0;rankingQuery="";rankingSearch.Clear();rankingData=new(RankingKind.Trending,0,1,DateTimeOffset.UtcNow,examples.ToList(),3,false);SetPageAccent(3);RenderRankings();if(!localSaved||!starSaved||!precedence||!searchWorks||!left||!projects)throw new IOException("Rankings interaction regression");
         UpdateLayout();
-        if (Math.Abs(searchWidth-rankingSearch.ActualWidth)>1 || rankingPeriodChoice.Visibility!=Visibility.Visible)
-            throw new IOException("切换项目搜索和趋势项目时搜索框宽度变化。");
+        foreach (var kind in new[]{RankingKind.Popular, RankingKind.New, RankingKind.Trending})
+        {
+            rankingKind=kind;
+            RenderRankings();
+            MeasureToolbar(kind.ToString(),rankingSearch,RankingActions);
+        }
+        File.WriteAllText(Path.ChangeExtension(path,".toolbar.json"),JsonSerializer.Serialize(positions));
         int avatarCount=0, iconCount=0;
         var aligned=true;
         foreach (ContentPresenter presenter in rankingCards.Children)

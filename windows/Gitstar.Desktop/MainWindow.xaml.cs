@@ -251,6 +251,8 @@ public partial class MainWindow : Window
         if(IsInBackground){QueueBackgroundMemoryReclaim();return;}
         if(rankingsPage){RenderRankings();return;}
         if(projectsPage){RenderProjects();return;}
+        Grid.SetColumn(AddButton,localPage ? 2 : 4);
+        Grid.SetColumnSpan(AddButton,localPage ? 2 : 1);
         SortFilter.Visibility=localPage?Visibility.Collapsed:Visibility.Visible;
         BulkDownloadButton.Visibility=localPage?Visibility.Collapsed:Visibility.Visible;
         RemindersButton.Visibility=localPage?Visibility.Visible:Visibility.Collapsed;
