@@ -11,35 +11,51 @@ public sealed partial class GitHubClient : IDisposable
     private readonly HttpClient http;
     private readonly HttpClient uploadHttp;
     private readonly string clientId;
-    internal const int ReadConcurrency=32,ScanReadConcurrency=24;
+    internal const int ReadConcurrency=32;
     private readonly SemaphoreSlim readSlots=new(ReadConcurrency);
-    // Bulk checks cannot occupy the slots reserved for interactive repository and version reads.
-    private readonly SemaphoreSlim scanReadSlots=new(ScanReadConcurrency);
+    private readonly HttpClient scanHttp;
+    internal ScanTraffic Traffic { get; }
     private string token="";
     private string[]? oauthScopes;
     public const string OAuthScopes="repo user workflow delete_repo";
     public string Token { get{lock(credentialSync)return token;}set{lock(credentialSync){if(token!=value){oauthScopes=null;credential=null;credentialRevision++;}token=value;}} }
     public GitHubClient(Settings settings,HttpMessageHandler? transport=null)
+        : this(settings,transport,new ScanTraffic(settings.LowImpactScan)) {}
+
+    internal GitHubClient(Settings settings, HttpMessageHandler? transport, ScanTraffic traffic)
     {
+        Traffic=traffic;
         clientId=settings.ClientId;
-        var handler = new HttpClientHandler { AllowAutoRedirect=false, UseProxy=!settings.DirectConnection };
-        if (settings.Proxy.Length > 0) { var u = new Uri(settings.Proxy); if (u.UserInfo.Length > 0) throw new ArgumentException("代理地址中不要包含密码。"); handler.Proxy = new WebProxy(u); }
-        http = new HttpClient(transport??handler) { Timeout=TimeSpan.FromMinutes(3) };
-        uploadHttp=new HttpClient(transport??handler,disposeHandler:false){Timeout=Timeout.InfiniteTimeSpan};
+        HttpClientHandler CreateHandler()
+        {
+            var handler = new HttpClientHandler { AllowAutoRedirect=false, UseProxy=!settings.DirectConnection };
+            if (settings.Proxy.Length > 0) { var u = new Uri(settings.Proxy); if (u.UserInfo.Length > 0) throw new ArgumentException("代理地址中不要包含密码。"); handler.Proxy = new WebProxy(u); }
+            return handler;
+        }
+        var common=transport??CreateHandler();
+        http = new HttpClient(common) { Timeout=TimeSpan.FromMinutes(3) };
+        uploadHttp=new HttpClient(common,disposeHandler:false){Timeout=Timeout.InfiniteTimeSpan};
+        if (transport == null)
+        {
+            var handler=CreateHandler();
+            handler.MaxConnectionsPerServer=traffic.Limit;
+            handler.AutomaticDecompression=DecompressionMethods.GZip|DecompressionMethods.Deflate|DecompressionMethods.Brotli;
+            scanHttp=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(30)};
+            scanHttp.DefaultRequestHeaders.UserAgent.ParseAdd("Gitstar/"+AppInfo.Version);
+        }
+        else scanHttp=http;
         http.DefaultRequestHeaders.UserAgent.ParseAdd("Gitstar/"+AppInfo.Version);
         uploadHttp.DefaultRequestHeaders.UserAgent.ParseAdd("Gitstar/"+AppInfo.Version);
     }
     private async Task<JsonElement> Request(string url, HttpMethod? method=null, object? body=null, CancellationToken ct=default,Action<JsonElement>? consume=null,string? etag=null,Action<string,bool>? cacheResult=null,bool fresh=false,string? modifiedSince=null,Action<HttpResponseMessage>? headers=null,bool background=false)
     {
         var read=(method??HttpMethod.Get)==HttpMethod.Get;
-        var scan=read&&background;if(scan)await scanReadSlots.WaitAsync(ct);
-        try{
-            if(read)await readSlots.WaitAsync(ct);
-            try{return await RequestCore(url,method,body,ct,consume,etag,cacheResult,fresh,modifiedSince,headers);}
-            finally{if(read)readSlots.Release();}
-        }finally{if(scan)scanReadSlots.Release();}
+        using var slot=background ? await Traffic.Enter(ct) : null;
+        if (read) await readSlots.WaitAsync(ct);
+        try{return await RequestCore(url,method,body,ct,consume,etag,cacheResult,fresh,modifiedSince,headers,background);}
+        finally{if(read)readSlots.Release();}
     }
-    private async Task<JsonElement> RequestCore(string url,HttpMethod? method,object? body,CancellationToken ct,Action<JsonElement>? consume,string? etag,Action<string,bool>? cacheResult,bool fresh,string? modifiedSince,Action<HttpResponseMessage>? headers)
+    private async Task<JsonElement> RequestCore(string url,HttpMethod? method,object? body,CancellationToken ct,Action<JsonElement>? consume,string? etag,Action<string,bool>? cacheResult,bool fresh,string? modifiedSince,Action<HttpResponseMessage>? headers,bool background)
     {
         await EnsureFreshToken(ct);
         string requestToken;long requestCredentialRevision;lock(credentialSync){requestToken=token;requestCredentialRevision=credentialRevision;}
@@ -56,7 +72,9 @@ public sealed partial class GitHubClient : IDisposable
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
         if(msg.Method==HttpMethod.Get)deadline.CancelAfter(TimeSpan.FromSeconds(30));
         HttpResponseMessage received;
-        try{received=await http.SendAsync(msg,HttpCompletionOption.ResponseHeadersRead,deadline.Token);}catch(OperationCanceledException ex)when(!ct.IsCancellationRequested){throw new IOException("GitHub 请求超时，请检查网络或代理后重试。",ex);}
+        try{received=background
+            ? await Traffic.Send(scanHttp,msg,deadline.Token,ct)
+            : await http.SendAsync(msg,HttpCompletionOption.ResponseHeadersRead,deadline.Token);}catch(OperationCanceledException ex)when(!ct.IsCancellationRequested){throw new IOException("GitHub 请求超时，请检查网络或代理后重试。",ex);}
         using var response = received;
         headers?.Invoke(response);
         var now=DateTimeOffset.UtcNow;
@@ -74,7 +92,7 @@ public sealed partial class GitHubClient : IDisposable
             {
                 var retry=limit??now.AddMinutes(1);
                 if(requestToken.Length==0)RememberPublicQuota(msg.RequestUri,response,retry);
-                throw new GitHubRateLimitException(limit!=null||requestToken.Length==0?QuotaMessage(retry):"GitHub 请求受限，请稍后重试。",retry);
+                throw new GitHubRateLimitException(limit!=null||requestToken.Length==0?QuotaMessage(retry):$"GitHub 请求受限（HTTP {(int)response.StatusCode}），请稍后重试。",retry);
             }
             if(response.StatusCode==HttpStatusCode.NotFound)throw new GitHubNotFoundException(reason);
             throw new IOException(reason);
@@ -99,11 +117,11 @@ public sealed partial class GitHubClient : IDisposable
     }
     private static Repository ParseRepository(JsonElement e,bool starred)=>new(S(e,"full_name"),S(e,"description"),e.GetProperty("private").GetBoolean(),starred,S(e,"node_id")) {Updated=DateTimeOffset.TryParse(S(e,"updated_at"),out var updated)?updated:null,Metadata=ParseMetadata(e)};
     private static Release ParseRelease(string repo,JsonElement e,bool includeBody=true) => new(e.GetProperty("id").GetInt64(),repo,S(e,"tag_name"),S(e,"name"),includeBody?S(e,"body"):"",e.GetProperty("prerelease").GetBoolean(),DateTimeOffset.TryParse(S(e,"published_at"),out var date)?date:DateTimeOffset.MinValue,S(e,"html_url"),e.GetProperty("assets").EnumerateArray().Select(a=>new Asset(a.GetProperty("id").GetInt64(),S(a,"name"),a.GetProperty("size").GetInt64(),S(a,"browser_download_url"),S(a,"digest"))).ToList());
-    public async Task<List<StarGroup>> Lists(CancellationToken ct)
+    public async Task<List<StarGroup>> Lists(CancellationToken ct,bool background=false)
     {
         List<StarGroup> groups=[]; string? cursor=null;
         do {
-            var result=await Request("graphql",HttpMethod.Post,new { query="query($cursor:String){viewer{lists(first:100,after:$cursor){nodes{id name description isPrivate items(first:100){nodes{... on Repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}}}}",variables=new {cursor}},ct);
+            var result=await Request("graphql",HttpMethod.Post,new { query="query($cursor:String){viewer{lists(first:100,after:$cursor){nodes{id name description isPrivate items(first:100){nodes{... on Repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}}}}",variables=new {cursor}},ct,background:background);
             if(result.TryGetProperty("errors",out _)) throw new IOException("GitHub Lists 读取受限，可导入或补充本地分组。");
             var conn=result.GetProperty("data").GetProperty("viewer").GetProperty("lists");
             foreach(var g in conn.GetProperty("nodes").EnumerateArray()) {
@@ -112,7 +130,7 @@ public sealed partial class GitHubClient : IDisposable
                 do {
                     repos.AddRange(items.GetProperty("nodes").EnumerateArray().Select(x=>S(x,"nameWithOwner")).Where(Rules.ValidRepository));
                     after=items.GetProperty("pageInfo").GetProperty("hasNextPage").GetBoolean()?S(items.GetProperty("pageInfo"),"endCursor"):null;
-                    if(after!=null){var r=await Request("graphql",HttpMethod.Post,new {query="query($id:ID!,$after:String){node(id:$id){... on UserList{items(first:100,after:$after){nodes{... on Repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}",variables=new {id=S(g,"id"),after}},ct);
+                    if(after!=null){var r=await Request("graphql",HttpMethod.Post,new {query="query($id:ID!,$after:String){node(id:$id){... on UserList{items(first:100,after:$after){nodes{... on Repository{nameWithOwner}} pageInfo{hasNextPage endCursor}}}}}",variables=new {id=S(g,"id"),after}},ct,background:background);
                         if(r.TryGetProperty("errors",out _))throw new IOException("GitHub Lists 内容读取受限。");items=r.GetProperty("data").GetProperty("node").GetProperty("items");}
                 } while(after!=null);
                 groups.Add(new(S(g,"id"),S(g,"name"),"GitHub",repos,S(g,"description"),g.TryGetProperty("isPrivate",out var privacy)&&privacy.GetBoolean()));
@@ -172,7 +190,7 @@ public sealed partial class GitHubClient : IDisposable
     public Task<JsonElement> ReleaseDetails(string repo,long id,CancellationToken ct){Validate(repo);return Request($"repos/{repo}/releases/{id}",ct:ct,fresh:true);}
     public Task<JsonElement> Publish(string repo,long id,CancellationToken ct)=>Request($"repos/{repo}/releases/{id}",HttpMethod.Patch,new {draft=false},ct);
     public static void Validate(string repo) { if(!Rules.ValidRepository(repo))throw new ArgumentException("请输入 owner/repository 格式的 GitHub 仓库。"); }
-    public void Dispose(){uploadHttp.Dispose();http.Dispose();}
+    public void Dispose(){if(scanHttp!=http)scanHttp.Dispose();uploadHttp.Dispose();http.Dispose();}
 }
 
 public sealed class GitHubRateLimitException(string message,DateTimeOffset? retryAt=null):IOException(message)

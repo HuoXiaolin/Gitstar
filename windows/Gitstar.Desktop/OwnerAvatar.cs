@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
@@ -44,10 +44,12 @@ public static class AvatarCache
     public static void SuspendDecoded(){suspended=true;Interlocked.Increment(ref generation);images.Clear();}
     public static void ResumeDecoded()=>suspended=false;
     private static readonly SemaphoreSlim diskGate=new(1,1);
-    private static readonly SemaphoreSlim slots=new(4);
+    private static readonly SemaphoreSlim slots=new(2);
+    private static ScanTraffic traffic=new(false);
     private static readonly ConcurrentDictionary<string,(DateTimeOffset Created,Lazy<Task<BitmapSource?>> Image)> images=new(StringComparer.OrdinalIgnoreCase);
-    public static void Configure(Settings settings,bool smoke=false)
+    public static void Configure(Settings settings,bool smoke=false, GitHubClient? client=null)
     {
+        traffic=client?.Traffic??new ScanTraffic(settings.LowImpactScan);
         offline=smoke;suspended=false;Interlocked.Increment(ref generation);images.Clear();http?.Dispose();
         var handler=new HttpClientHandler{AllowAutoRedirect=false,UseProxy=!settings.DirectConnection};
         if(settings.Proxy.Length>0)handler.Proxy=new WebProxy(settings.Proxy);
@@ -67,7 +69,7 @@ public static class AvatarCache
     }
     private static async Task<BitmapSource?> Fetch(string owner,int version)
     {
-        var client=http;if(client==null)return null;
+        var client=http;var limiter=traffic;if(client==null)return null;
         var path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Gitstar","avatars",owner.ToLowerInvariant()+"_avatar.img");
         await slots.WaitAsync();
         try
@@ -83,7 +85,10 @@ public static class AvatarCache
             {
                 if(url.Scheme!="https" || url.Host is not ("github.com" or "avatars.githubusercontent.com"))return null;
                 // Public avatar requests never carry the OAuth token.
-                using var response=await client.GetAsync(url,HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+                using var slot=await limiter.Enter(timeout.Token);
+                if(version!=Generation)return null;
+                using var request=new HttpRequestMessage(HttpMethod.Get,url);
+                using var response=await limiter.Send(client,request,timeout.Token,timeout.Token,auxiliary:true);
                 if((int)response.StatusCode is >=300 and <400 && response.Headers.Location is {} location){url=location.IsAbsoluteUri?location:new Uri(url,location);continue;}
                 response.EnsureSuccessStatusCode();if(response.Content.Headers.ContentLength>1024*1024)return null;
                 using var input=await response.Content.ReadAsStreamAsync(timeout.Token);using var output=new MemoryStream();var buffer=new byte[8192];int count;

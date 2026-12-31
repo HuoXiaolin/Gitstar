@@ -41,7 +41,7 @@ internal static class ScanningChecks
             if(phase==1){if(request.Headers.IfNoneMatch.Count==0)throw new IOException("missing ETag");response=new(HttpStatusCode.NotModified);}
             else{response=Json(page==4?(phase==2?Array.Empty<object>():new[]{Release(999,"desktop-v4.0.0")}):Enumerable.Range(0,100).Select(i=>Release(page*100+i,"v1.0."+i)).ToArray());response.Headers.ETag=new("\"page-"+page+"\"");}
             if(page==1)response.Headers.TryAddWithoutValidation("Link","<https://api.github.com/repos/owner/app/releases?per_page=100&page=4>; rel=\"last\"");return response;
-        }))){
+        }),new ScanTraffic(false,spacingMilliseconds:0))){
             client.ReadReleasePage=key=>pageCache.GetValueOrDefault(key);client.SaveReleasePage=(key,value)=>pageCache[key]=value;
             var binding=new Binding{Repository="owner/app",TagPrefix="desktop-"};
             var found=await client.Releases("owner/app",CancellationToken.None,[binding]);

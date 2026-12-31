@@ -36,7 +36,7 @@ public sealed partial class GitHubClient
     private GitHubNoticePage? noticeUnread;
     private long noticeCacheSequence;
     public DateTimeOffset NotificationPollAfter {get;private set;}
-    public async Task<GitHubNoticePage> Notifications(bool all,int page,CancellationToken ct)
+    public async Task<GitHubNoticePage> Notifications(bool all,int page,CancellationToken ct,bool background=false)
     {
         if(Token.Length==0)throw new IOException("请先登录 GitHub 后查看消息。");
         if(page<1||page>1000)throw new ArgumentOutOfRangeException(nameof(page));
@@ -45,7 +45,7 @@ public sealed partial class GitHubClient
         var cache=!all&&page==1;string? modified=null;
         var previous=cache?noticeUnread:null;
         var sequence=cache?++noticeCacheSequence:0;
-        var data=await Request($"notifications?all={all.ToString().ToLowerInvariant()}&per_page=50&page={page}",ct:ct,modifiedSince:previous!=null?noticeModified:null,headers:response=>{
+        var data=await Request($"notifications?all={all.ToString().ToLowerInvariant()}&per_page=50&page={page}",ct:ct,background:background,modifiedSince:previous!=null?noticeModified:null,headers:response=>{
             if(accountToken!=Token)return;
             var seconds=60;if(response.Headers.TryGetValues("X-Poll-Interval",out var values)&&int.TryParse(values.FirstOrDefault(),out var interval))seconds=Math.Max(seconds,interval);
             NotificationPollAfter=DateTimeOffset.UtcNow.AddSeconds(seconds);

@@ -44,7 +44,7 @@ internal sealed class NotificationInbox
         var visited = new HashSet<string>();
         for (var number = 1; ; number++)
         {
-            var page = await client.Notifications(false, number, ct);
+            var page = await client.Notifications(false, number, ct, background:true);
             if (!current() || !page.More || page.Incomplete || page.Items.Any(NeedsReminder)) return page;
             var previous = visited.Count;
             foreach (var item in page.Items) visited.Add(item.Id);

@@ -28,7 +28,7 @@ public partial class MainWindow
             {
                 Current();dirty=true;if(!force&&clock.Elapsed-renderedAt<TimeSpan.FromMilliseconds(600))return;renderedAt=clock.Elapsed;dirty=false;
                 PlanUpdates();RebuildGroups(false);if(!projectsPage&&!rankingsPage)Display();
-                model.Status=$"正在检查 {completed}/{checkedNames.Count} · {active.Count} 个并行 · 已用 {clock.Elapsed.TotalSeconds:0} 秒"+(!localDone?" · 本机复检中":"")+(!starsDone?" · 收藏同步中":"")+(!groupsDone?" · 分组同步中":"")+" · 已完成结果可直接使用";
+                model.Status=$"正在检查 {completed}/{checkedNames.Count} · {active.Count} 个仓库处理中 · 联网 {client.Traffic.Active}/{client.Traffic.Limit} · 已用 {clock.Elapsed.TotalSeconds:0} 秒"+(!localDone?" · 本机复检中":"")+(!starsDone?" · 收藏同步中":"")+(!groupsDone?" · 分组同步中":"")+" · 已完成结果可直接使用";
                 if(clock.Elapsed-savedAt>=TimeSpan.FromSeconds(5)){SaveCache();savedAt=clock.Elapsed;}
             }
             var presentation=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(600)};
@@ -39,13 +39,14 @@ public partial class MainWindow
                 Current();
                 if (FollowLists.IsRemoved(settings, name)) { completed++; Publish(); return; }
                 var softwareOnly = guest && (matchedOnly || boundNames.Contains(name) && !explicitFollows.Contains(name));
+                client.Traffic.CheckAvailable();
                 active.Add(name);Publish();
                 async Task Metadata()
                 {
                     try
                     {
                         var known = repositories.Find(repo => repo.FullName.Equals(name, StringComparison.OrdinalIgnoreCase));
-                        if (known?.Starred == true && !matchedOnly && client.Token.Length > 0) return;
+                        if (known != null && (matchedOnly || known.Starred && client.Token.Length > 0)) return;
                         var fresh = await client.Repo(name, token, background: true);
                         Current();
                         if (FollowLists.IsRemoved(settings, name) || FollowLists.IsRemoved(settings, fresh.FullName)) return;
@@ -67,8 +68,8 @@ public partial class MainWindow
                     try
                     {
                         var started = DateTimeOffset.UtcNow;
-                        var found = guest && boundNames.Contains(name)
-                            ? await client.CheckSoftwareReleases(name, token, bindings, includeHistory: !softwareOnly)
+                        var found = (guest || matchedOnly) && boundNames.Contains(name)
+                            ? await client.CheckSoftwareReleases(name, token, bindings, includeHistory: !matchedOnly && !softwareOnly)
                             : new SoftwareReleaseCheck(await client.Releases(name, token, bindings));
                         Current();
                         if (FollowLists.IsRemoved(settings, name)) return;
@@ -139,23 +140,23 @@ public partial class MainWindow
             async Task Groups()
             {
                 if(groupsDone)return;
-                try{using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(45));var found=await client.Lists(timeout.Token);Current();groups=found;}
+                try{using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(45));var found=await client.Lists(timeout.Token,background:true);Current();groups=found;}
                 catch(OperationCanceledException)when(!ct.IsCancellationRequested){warnings.Add("分组同步超时，已保留原分组。");}
                 catch(Exception error)when(error is not OperationCanceledException&&error is not GitHubRateLimitException){warnings.Add("分组同步未完成。"+error.Message);}
                 groupsDone=true;Publish(true);
             }
             if(!matchedOnly)recentCacheCleared=false;
             var initial=RepositoryChecks.Targets(matchedOnly,repositories.Where(repo=>repo.Starred),settings);
-            var local=Guard(Local);var versions=CheckNames(initial);var stars=Guard(Stars);var groupsTask=Guard(Groups);
+            var local=Guard(Local);var stars=Guard(Stars);var versions=CheckNames(initial);var groupsTask=Guard(Groups);
             var messages=NotificationSchedule.FollowsUpdates(settings.NotificationIntervalMinutes)?RefreshNotificationBadge(ct):Task.CompletedTask;
             try{await Task.WhenAll(local,versions,stars,groupsTask,messages);}
             finally{presentation.Stop();if(!exit&&!quitting&&account==CacheKey){SaveCache();PlanUpdates();RebuildGroups(false);if(!projectsPage&&!rankingsPage)Display();}}
-            Current();var targets=RepositoryChecks.Targets(matchedOnly,repositories.Where(repo=>repo.Starred),settings);
+            Current();client.Traffic.CheckAvailable();var targets=RepositoryChecks.Targets(matchedOnly,repositories.Where(repo=>repo.Starred),settings);
             if(!matchedOnly&&starsSucceeded)releases.RemoveAll(release=>!targets.Contains(release.Repository,StringComparer.OrdinalIgnoreCase));
             SaveCache();Publish(true);if(!matchedOnly&&warnings.Count==0&&limitedVersions==0)settings.LastCheck=DateTimeOffset.UtcNow;
             var newUpdates=updates.Where(update=>!update.PublicPageOnly&&!settings.Notified.Contains($"{update.App.Id}/{update.Release.Id}")).ToList();
             if(newUpdates.Count>0){selfUpdateNotice=null;notificationLocal=true;tray.ShowBalloonTip(6000,"Gitstar",$"{newUpdates.Count} 个已关联软件有新版本，点击打开查看。",Forms.ToolTipIcon.Info);settings.Notified.AddRange(newUpdates.Select(update=>$"{update.App.Id}/{update.Release.Id}"));}
-            if(guestLimit==null&&!matchedOnly&&!FollowLists.IsRemoved(settings,AppInfo.Repository)){Release? own=null;try{own=checkedNames.Contains(AppInfo.Repository)?Rules.SelectRelease(releases.Where(release=>release.Repository.Equals(AppInfo.Repository,StringComparison.OrdinalIgnoreCase)),new Binding()):await client.LatestGitstarRelease(ct);}catch(Exception error)when(error is IOException or HttpRequestException){}Current();if(own!=null&&!FollowLists.IsRemoved(settings,AppInfo.Repository)&&Rules.CompareVersions(own.Tag,typeof(Program).Assembly.GetName().Version?.ToString()??"1.0.0.0")>0&&!settings.Notified.Contains("self/"+own.Id)){selfUpdateNotice=own;notificationLocal=false;tray.ShowBalloonTip(6000,"Gitstar 有新版本",own.Tag+" · 点击查看更新，可直接安装或替换便携版。",Forms.ToolTipIcon.Info);settings.Notified.Add("self/"+own.Id);}}
+            if(guestLimit==null&&!matchedOnly&&!FollowLists.IsRemoved(settings,AppInfo.Repository)){Release? own=null;try{own=checkedNames.Contains(AppInfo.Repository)?Rules.SelectRelease(releases.Where(release=>release.Repository.Equals(AppInfo.Repository,StringComparison.OrdinalIgnoreCase)),new Binding()):await client.LatestGitstarRelease(ct,background:true);}catch(Exception error)when(error is IOException or HttpRequestException){}Current();if(own!=null&&!FollowLists.IsRemoved(settings,AppInfo.Repository)&&Rules.CompareVersions(own.Tag,typeof(Program).Assembly.GetName().Version?.ToString()??"1.0.0.0")>0&&!settings.Notified.Contains("self/"+own.Id)){selfUpdateNotice=own;notificationLocal=false;tray.ShowBalloonTip(6000,"Gitstar 有新版本",own.Tag+" · 点击查看更新，可直接安装或替换便携版。",Forms.ToolTipIcon.Info);settings.Notified.Add("self/"+own.Id);}}
             Save();
             if (limitedVersions > 0 || publicVersions > 0)
             {

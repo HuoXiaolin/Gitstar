@@ -69,7 +69,7 @@ public partial class MainWindow : Window
         SizeChanged+=(_,_)=>ArrangeMainLayout();
         store=new(smoke?Path.Combine(Path.GetTempPath(),"Gitstar-render-"+Guid.NewGuid().ToString("N")):null);
         GitInstallation.PreferredPath=store.Get(GitExecutableKey,"");
-        settings=store.Get("settings",new Settings());settings.SelfRepository=AppInfo.Repository;SortFilter.SelectedIndex=settings.RecentSort==UpdateSort.RepositoryUpdated?1:0;ProjectSort.SelectedIndex=settings.ProjectsSort==UpdateSort.RepositoryUpdated?1:0;api=new(settings);AvatarCache.Configure(settings,smoke);LoadToken();
+        settings=store.Get("settings",new Settings());settings.SelfRepository=AppInfo.Repository;SortFilter.SelectedIndex=settings.RecentSort==UpdateSort.RepositoryUpdated?1:0;ProjectSort.SelectedIndex=settings.ProjectsSort==UpdateSort.RepositoryUpdated?1:0;api=new(settings);AvatarCache.Configure(settings,smoke,api);LoadToken();
         operations=store.Get(OperationsKey,new List<Operation>());
         foreach(var o in operations.Where(x=>x.State is "执行中" or "等待执行"))o.State=o.State=="等待执行"?"已暂停等待":o.Kind=="下载"?"下载已暂停，请重新选择安装包重试":"结果待核实";
         SaveOperations();LoadCache();RebuildGroups();ApplyTheme();AccountLabel();
@@ -350,7 +350,7 @@ public partial class MainWindow : Window
             try {
                 var authorization=await api.DeviceAuthorization(settings.ClientId,(c,u)=>{code.Text=c;verificationUrl=u;try{Clipboard.SetText(c);}catch(System.Runtime.InteropServices.ExternalException){code.ToolTip="自动复制不可用，请手动复制授权码。";}WindowsServices.Open(verificationUrl);},loginCancel.Token);
                 var previous=api.Credentials;api.SetCredentials(authorization);string name;try{name=await api.Account(loginCancel.Token);}catch{api.SetCredentials(previous);throw;}var old=settings;
-                if(old.Account.Length>0)store.Set("profile/"+old.Account,old);settings=name==old.Account?old:store.Get("profile/"+name,new Settings());settings.Account=name;settings.ClientId=old.ClientId;settings.Proxy=old.Proxy;settings.DirectConnection=old.DirectConnection;settings.Startup=old.Startup;settings.Dark=old.Dark;settings.RecentSort=old.RecentSort;settings.ProjectsSort=old.ProjectsSort;
+                if(old.Account.Length>0)store.Set("profile/"+old.Account,old);settings=name==old.Account?old:store.Get("profile/"+name,new Settings());settings.Account=name;settings.ClientId=old.ClientId;settings.Proxy=old.Proxy;settings.DirectConnection=old.DirectConnection;settings.LowImpactScan=old.LowImpactScan;settings.Startup=old.Startup;settings.Dark=old.Dark;settings.RecentSort=old.RecentSort;settings.ProjectsSort=old.ProjectsSort;
                 CredentialStorage.Save(store,authorization);Save();SwitchOperations();LoadCache();RebuildGroups();AccountLabel();f.Close();if(projectsPage)await SyncProjects();else await RefreshAsync(matchedOnly:localPage);
             }catch(OperationCanceledException){}catch(Exception ex){code.Text=ex.Message;}
         };f.ShowDialog();
@@ -634,6 +634,8 @@ public partial class MainWindow : Window
         f.Section("网络与启动");var proxy=f.Text("应用代理地址（http/https/socks5，无用户名密码；留空使用系统代理）",settings.Proxy);var direct=f.Check("直连（不使用系统代理）",settings.DirectConnection);f.Section("开机静默启动");var startup=f.Check("登录 Windows 后静默启动到托盘",settings.Startup);RenderStartupSettings(f,startup,previewPath);f.Section("外观");var dark=f.Check("深色模式",settings.Dark);
         f.Section("自动检查");var frequency=f.Select("后台刷新频率",RefreshSchedule.Labels,Array.IndexOf(RefreshSchedule.Hours,RefreshSchedule.Normalize(settings.RefreshIntervalHours)));
         f.Label("默认每天刷新一次，也可设为仅手动。切换页面只显示缓存；点击「检查更新」或托盘「立即检查更新」可强制刷新，不受周期限制。后台不下载；关闭窗口收起托盘。");
+        var gentleScan=f.Check("低占用扫描（适合共享网络或扫描时容易断网的电脑）",settings.LowImpactScan);
+        f.Label("默认最多同时发送 4 个扫描请求，每秒最多启动 8 个。开启后同时最多 2 个，每秒最多启动 2 个。下载和上传速度不受此设置限制。");
         var autoBind=f.Check("自动关联可靠匹配的本机软件",settings.AutoBindMatchedSoftware);
         f.Label("打开「自动匹配 / 批量关联」时，自动添加软件登记的 GitHub 仓库或唯一同名仓库。相似名称、简介和在线搜索结果仍需确认。");
         var manageUpdates=f.Check("下载后静默安装或自动替换本机软件",settings.ManageLocalUpdates);
@@ -652,13 +654,13 @@ public partial class MainWindow : Window
         f.SectionActions("GitHub 账号与授权",reauthorize);f.SectionActions("关注列表",exportConfig,importGroups);
         f.Action("保存设置",()=>{
             if(proxy.Text.Trim().Length>0 && (!Uri.TryCreate(proxy.Text.Trim(),UriKind.Absolute,out var u)||u.Scheme is not ("http" or "https" or "socks5")||u.UserInfo.Length>0))throw new ArgumentException("代理请输入 http、https 或 socks5 地址，不能包含密码。");
-            var networkChanged=client.Text.Trim()!=settings.ClientId||proxy.Text.Trim()!=settings.Proxy||(direct.IsChecked==true)!=settings.DirectConnection;if(networkChanged&&ActiveRequests())throw new IOException("当前任务正在使用账号与网络连接，请等待任务结束后再修改这三项；其他设置可以正常保存。");
-            settings.SelfRepository=AppInfo.Repository;settings.ClientId=client.Text.Trim();settings.DownloadFolder=Path.GetFullPath(folder.Text);settings.Proxy=proxy.Text.Trim();settings.DirectConnection=direct.IsChecked==true;settings.Startup=startup.IsChecked==true;settings.Dark=dark.IsChecked==true;
+            var networkChanged=(gentleScan.IsChecked==true)!=settings.LowImpactScan||client.Text.Trim()!=settings.ClientId||proxy.Text.Trim()!=settings.Proxy||(direct.IsChecked==true)!=settings.DirectConnection;if(networkChanged&&ActiveRequests())throw new IOException("当前任务正在使用账号与网络连接，请等待任务结束后再修改网络设置；其他设置可以正常保存。");
+            settings.SelfRepository=AppInfo.Repository;settings.ClientId=client.Text.Trim();settings.DownloadFolder=Path.GetFullPath(folder.Text);settings.Proxy=proxy.Text.Trim();settings.LowImpactScan=gentleScan.IsChecked==true;settings.DirectConnection=direct.IsChecked==true;settings.Startup=startup.IsChecked==true;settings.Dark=dark.IsChecked==true;
             settings.NotificationIntervalMinutes=NotificationSchedule.Minutes[messageFrequency.SelectedIndex];
             settings.AutoBindMatchedSoftware=autoBind.IsChecked==true;
             settings.ManageLocalUpdates=manageUpdates.IsChecked==true;
             settings.CreateDesktopShortcut=desktopShortcut.IsChecked==true;
-            settings.SameVersionDownload=sameVersion.SelectedIndex;settings.DownloadSourceByDefault=defaultSource.IsChecked==true;settings.KeepLatestSource=keepSource.IsChecked==true;settings.KeepLatestPackages=keepLatest.IsChecked==true;settings.DeleteInstalledPackages=autoDelete.IsChecked==true;settings.PromptInstalledPackageCleanup=promptDelete.IsChecked==true;settings.RefreshIntervalHours=RefreshSchedule.Hours[frequency.SelectedIndex];WindowsServices.Startup(settings.Startup);Save();if(networkChanged){var authorization=api.Credentials;api.Dispose();api=new(settings);ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);api.SetCredentials(authorization);AvatarCache.Configure(settings);}ApplyTheme();Display();f.Close();return Task.CompletedTask;
+            settings.SameVersionDownload=sameVersion.SelectedIndex;settings.DownloadSourceByDefault=defaultSource.IsChecked==true;settings.KeepLatestSource=keepSource.IsChecked==true;settings.KeepLatestPackages=keepLatest.IsChecked==true;settings.DeleteInstalledPackages=autoDelete.IsChecked==true;settings.PromptInstalledPackageCleanup=promptDelete.IsChecked==true;settings.RefreshIntervalHours=RefreshSchedule.Hours[frequency.SelectedIndex];WindowsServices.Startup(settings.Startup);Save();if(networkChanged){var authorization=api.Credentials;api.Dispose();api=new(settings);ConfigureApiCache();api.CredentialsChanged=auth=>CredentialStorage.Save(store,auth);api.SetCredentials(authorization);AvatarCache.Configure(settings,false,api);}ApplyTheme();Display();f.Close();return Task.CompletedTask;
         },true);f.Action("取消",()=>{f.Close();return Task.CompletedTask;}).IsCancel=true;f.EnableEditGuard();f.SectionNavigation(previewPath!=null?(Environment.GetCommandLineArgs().Contains("--settings-usage")?"使用统计":Environment.GetCommandLineArgs().Contains("--settings-follow")?"关注列表":Environment.GetCommandLineArgs().Contains("--settings-about")?"关于":Environment.GetCommandLineArgs().Contains("--settings-appearance")?"外观":Environment.GetCommandLineArgs().Contains("--settings-auto")?"自动检查":Environment.GetCommandLineArgs().Contains("--settings-messages")?"消息提醒":Environment.GetCommandLineArgs().Contains("--settings-startup")?"开机静默启动":"下载与更新"):updateNotice!=null?"关于":null);if(previewPath!=null)f.RenderPreview(previewPath);f.ShowDialog();
     }
     private void SourceDialog(ManagedProject? project=null,string? previewPath=null)
@@ -791,7 +793,7 @@ public partial class MainWindow : Window
             releases=[new(101,"example/editor","v2.4.0","编辑器","2026-10-08 · v2.4.0\n## 更新内容\n- 新增工作区搜索，支持按文件类型筛选。\n- 优化大文件打开性能，减少等待时间。\n- 修复窗口恢复后布局错位的问题。\n- 改善快捷键提示。",false,DateTimeOffset.Now,"",[new(1,"Editor-win-x64.exe",50000000,"","")]),new(102,"example/sync","v1.8.2","同步工具","2026-10-08 · v1.8.2",false,DateTimeOffset.Now.AddHours(-3),"",[new(2,"Sync-win-x64.zip",10000000,"","")]),new(103,"example/android","v3.0.0-beta.2","Android 客户端","测试版：调整导航与主题，欢迎试用并反馈问题。",true,DateTimeOffset.Now.AddDays(-1),"",[new(3,"Client.apk",6000000,"","")])];
             if(Environment.GetCommandLineArgs().Contains("--layout-long-version"))releases[0]=releases[0] with{Tag="v2.4.0-preview.20261105.desktop-x64"};
             repositories=releases.Select(r=>new Repository(r.Repository,"",false,true){Metadata=Environment.GetCommandLineArgs().Contains("--repository-facts")?new(12345,"GPL-3.0",DateTimeOffset.Now.AddHours(-2)):new()}).ToList();
-            if(avatars){AvatarCache.Configure(settings);releases[0]=releases[0] with {Repository="x6nux/zed-globalization"};await AvatarCache.Load("x6nux");}
+            if(avatars){AvatarCache.Configure(settings,false,api);releases[0]=releases[0] with {Repository="x6nux/zed-globalization"};await AvatarCache.Load("x6nux");}
             settings.Dark=dark;ApplyTheme();if(local){installed=[new("fixture1","示例编辑器","2.3.0",""),new("fixture2","示例同步工具","1.8.0","")];settings.Bindings=[new(){AppId="fixture1",Repository="example/editor"},new(){AppId="fixture2",Repository="example/sync"}];PlanUpdates();}
             if(!local){groups=[new("fixture-tools","效率工具","GitHub",["example/editor","example/sync"]),new("fixture-android","Android","GitHub",["example/android"])];settings.LocalGroups=[new("fixture-local","我的常用","本地",["example/editor"])];RebuildGroups();}
             ChannelFilter.SelectedIndex=1;Page(local);

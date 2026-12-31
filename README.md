@@ -6,7 +6,7 @@
 
 Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件更新和自己的项目发布放进同一个工作台。你可以按分组看看收藏的软件出了什么新版本，为电脑上的软件下载更新，也可以提交自己的源码、管理安装包与发布说明。
 
-当前版本：**2.2.6** · 作者：[HuoXiaolin](https://github.com/HuoXiaolin) · [下载发行版](https://github.com/HuoXiaolin/Gitstar/releases)
+当前版本：**2.2.7** · 作者：[HuoXiaolin](https://github.com/HuoXiaolin) · [下载发行版](https://github.com/HuoXiaolin/Gitstar/releases)
 
 [最近一次更新](CHANGELOG.md) · [历史更新日志](CHANGELOG_HISTORY.md)
 
@@ -115,6 +115,8 @@ Gitstar 是一款 Windows 桌面应用，把 GitHub 关注项目、本机软件�
 1. 准备 Windows x64 环境，并安装 **.NET Desktop Runtime 10.x**。
 2. 从 [Releases](https://github.com/HuoXiaolin/Gitstar/releases) 下载 `Gitstar-setup.exe` 安装，或直接运行单文件 `Gitstar.exe`。
 3. 登录 GitHub 同步收藏，或添加公开仓库作为本地关注；进入“本机更新”关联软件，进入“我的项目”配置源码和发行目录。
+
+检查更新时默认最多同时发出 4 个扫描请求。共享网络或扫描时容易断网的电脑，可在「设置 → 检查与消息」开启「低占用扫描」，同时最多 2 个，每秒最多发起 2 个。
 
 未登录时也可以把本机软件关联到公开 GitHub 仓库并检查更新。可在批量关联中搜索仓库或粘贴地址。
 

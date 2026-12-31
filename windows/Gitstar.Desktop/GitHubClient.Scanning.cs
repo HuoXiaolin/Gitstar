@@ -27,7 +27,7 @@ public sealed partial class GitHubClient
         bool includeHistory = false)
     {
         Validate(repo);
-        var stableOnly = Token.Length == 0 && bindings.Where(binding => binding.Repository.Equals(repo, StringComparison.OrdinalIgnoreCase))
+        var stableOnly = bindings.Where(binding => binding.Repository.Equals(repo, StringComparison.OrdinalIgnoreCase))
             .All(UsesStandardRelease);
         try
         {
@@ -35,7 +35,7 @@ public sealed partial class GitHubClient
                 return new([latest], LatestOnly: true);
             return new(await ReadReleases(repo, ct, bindings, checkLatest: includeHistory || !stableOnly));
         }
-        catch (GitHubRateLimitException error) when (stableOnly)
+        catch (GitHubRateLimitException error) when (stableOnly && Token.Length == 0)
         {
             var version = await PublicLatestRelease(repo, error.RetryAt ?? DateTimeOffset.UtcNow.AddMinutes(1), ct);
             if (version != null) return new([], PublicVersion: version);

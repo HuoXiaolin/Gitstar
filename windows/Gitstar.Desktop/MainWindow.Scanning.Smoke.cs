@@ -9,7 +9,7 @@ public partial class MainWindow
     private Func<CancellationToken,Task<List<InstalledApp>>>? matchedScanSmoke;
     private async Task ScanningSmoke(string path)
     {
-        var transport=new ScanningSmokeTransport();api.Dispose();api=new(settings,transport){Token="fixture"};settings.Account="example-user";AccountLabel();
+        var transport=new ScanningSmokeTransport();api.Dispose();api=new(settings,transport,new ScanTraffic(false,spacingMilliseconds:0)){Token="fixture"};settings.Account="example-user";AccountLabel();
         settings.ExtraRepositories=["example/fast","example/slow"];settings.Bindings=[new(){AppId="fixture-fast",Repository="example/fast"}];settings.Notified.Add("fixture-fast/2");
         repositories=[];releases=[];installed=[new("fixture-fast","Fast software","1.0.0","")];installedFresh=false;pendingInstallations.Clear();
         var localGate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var localCalls=0;
@@ -25,11 +25,12 @@ public partial class MainWindow
         var success=operations.Last().State=="完成"&&localCalls==1&&transport.FastPages==1&&transport.FastLatest==1;
         // Cached repositories and arriving Star pages share 24 workers, including when reads are held.
         repositories=repositories.Where(repo=>repo.Starred).Take(12).ToList();transport.HoldPages=true;
-        var paused=RefreshAsync(true);await Until(()=>transport.HeldPages==24&&model.Status.Contains("24 个并行"));
-        var boundedConcurrency=transport.HeldPages==24&&model.Status.Contains("24 个并行");
+        var paused=RefreshAsync(true);await Until(()=>transport.HeldPages==4&&model.Status.Contains("24 个仓库处理中"));
+        var boundedConcurrency=transport.HeldPages==4&&model.Status.Contains("24 个仓库处理中");
         taskCoordinator.Pause(automaticCheckId!);await paused.WaitAsync(TimeSpan.FromSeconds(4));var canceled=!refreshing&&transport.HeldPages==0&&operations.Last().State.StartsWith("已暂停");transport.HoldPages=false;
         repositories=repositories.Where(repo=>repo.Starred).Take(12).Append(new("example/previous","",false,true,"")).ToList();
-        transport.HoldRepository="follow90";transport.StarTailFailure=true;await RefreshAsync(true).WaitAsync(TimeSpan.FromSeconds(4));
+        transport.HoldRepository="follow2";transport.StarTailFailure=true;await RefreshAsync(true).WaitAsync(TimeSpan.FromSeconds(4));
+        var listingState=operations.Last().State;
         var listingFailureSettled=transport.HeldRepositoryEntered&&transport.HeldPages==0&&operations.Last().State.StartsWith("失败")&&operations.Last().State.Contains("429")&&repositories.Any(repo=>repo.FullName=="example/previous"&&repo.Starred);
         transport.HoldRepository="";transport.StarTailFailure=false;
         var oldGate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var original=installed.Single();var scanNumber=0;
@@ -39,7 +40,7 @@ public partial class MainWindow
         var projects=SyncProjects();await Until(()=>myProjects.Count==101);var projectStreaming=!projects.IsCompleted&&projectVersions.ContainsKey("example/cached");
         var taskCount=operations.Count;await SyncProjects();var singleProjectSync=operations.Count==taskCount;transport.ProjectTail.TrySetResult();await projects;
         var projectComplete=myProjects.Count==101&&!myProjects.Any(project=>project.FullName=="example/cached");
-        if(!streamedBeforeLocal||!localBeforeSlow||!newWhileOldPending||!firstStarPageReady||!boundedConcurrency||!listingFailureSettled||!success||!canceled||!projectStreaming||!singleProjectSync||!projectComplete||!oldResultRejected)throw new IOException("Progressive scan pipeline regression "+JsonSerializer.Serialize(new{streamedBeforeLocal,localBeforeSlow,newWhileOldPending,firstStarPageReady,boundedConcurrency,listingFailureSettled,success,canceled,projectStreaming,singleProjectSync,projectComplete,oldResultRejected,State=operations.Last().State}));
+        if(!streamedBeforeLocal||!localBeforeSlow||!newWhileOldPending||!firstStarPageReady||!boundedConcurrency||!listingFailureSettled||!success||!canceled||!projectStreaming||!singleProjectSync||!projectComplete||!oldResultRejected)throw new IOException("Progressive scan pipeline regression "+JsonSerializer.Serialize(new{listingState,transport.HeldRepositoryEntered,transport.HeldPages,streamedBeforeLocal,localBeforeSlow,newWhileOldPending,firstStarPageReady,boundedConcurrency,listingFailureSettled,success,canceled,projectStreaming,singleProjectSync,projectComplete,oldResultRejected,State=operations.Last().State}));
         matchedScanSmoke=null;Page(false);model.Status="分批检查验证完成，快项目无需等待慢项目、本机扫描或分组同步。";
         File.WriteAllText(Path.ChangeExtension(path,".scanning.json"),JsonSerializer.Serialize(new{StreamedBeforeLocal=streamedBeforeLocal,LocalBeforeSlowRepository=localBeforeSlow,NewReposWhileOldPending=newWhileOldPending,FirstStarPageCheckedBeforeTail=firstStarPageReady,Shared24RepositoryWorkers=boundedConcurrency,ListingFailureCancelsPagesAndPreservesFollows=listingFailureSettled,SingleScan=success,CancellationSettled=canceled,ProjectPagesStreamed=projectStreaming,ProjectDuplicateClickShared=singleProjectSync,ProjectRemovalAfterComplete=projectComplete,OldResultRejectedAfterInstallation=oldResultRejected,transport.FastPages,transport.FastLatest}));
         UpdateLayout();var bitmap=new RenderTargetBitmap((int)ActualWidth,(int)ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(this);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using var output=File.Create(path);encoder.Save(output);
@@ -63,7 +64,7 @@ public partial class MainWindow
             if(path=="/graphql"){await Groups.Task.WaitAsync(ct);return Json(new{data=new{viewer=new{lists=new{nodes=Array.Empty<object>(),pageInfo=new{hasNextPage=false}}}}});}
             if(path.Contains("/Gitstar/"))return new(HttpStatusCode.NotFound);
             var name=path.Split('/')[3];
-            if(name=="slow")await Slow.Task.WaitAsync(ct);
+            if(name=="slow"&&path.EndsWith("/releases"))await Slow.Task.WaitAsync(ct);
             if(!path.Contains("/releases"))return Json(Repo("example/"+name));
             var latest=path.EndsWith("/latest");if(name=="fast"){if(latest)FastLatest++;else FastPages++;}
             if((HoldPages||HoldRepository==name)&&!latest){HeldPages++;if(HoldRepository==name)HeldRepositoryEntered=true;try{await pageGate.Task.WaitAsync(ct);}finally{HeldPages--;}}

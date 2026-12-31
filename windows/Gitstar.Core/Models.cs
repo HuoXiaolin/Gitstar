@@ -63,6 +63,7 @@ public class Settings
     public string DownloadFolder { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Gitstar_Download");
     public string Proxy { get; set; } = "";
     public bool DirectConnection { get; set; }
+    public bool LowImpactScan { get; set; }
     public bool Startup { get; set; }
     public bool Dark { get; set; }
     public DateTimeOffset? LastCheck { get; set; }

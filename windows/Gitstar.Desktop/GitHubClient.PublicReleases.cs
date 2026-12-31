@@ -15,6 +15,20 @@ public sealed partial class GitHubClient
         lock (publicQuotaSync)
             if (publicReleasePageRetry > DateTimeOffset.UtcNow) return null;
 
+        var release = await ReadPublicRedirect(repo, ct).ConfigureAwait(false);
+        if (release == null) return null;
+        var prefix = $"/{repo}/releases/tag/";
+        if (!PublicReleasePage.GitHubUrl(release) || !release.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var tag = Uri.UnescapeDataString(release.AbsolutePath[prefix.Length..]);
+        var number = InstallerVersionRules.VersionFromTag(tag);
+        if (!ReleaseRules.ValidTag(tag) || Rules.CompareVersions(number, number) != 0) return null;
+        var details = await ReadPublicRelease(repo, tag, release, ct).ConfigureAwait(false);
+        return new(tag, release.AbsoluteUri, retryAt, details);
+    }
+
+    private async Task<Uri?> ReadPublicRedirect(string repo, CancellationToken ct)
+    {
+        using var slot=await Traffic.Enter(ct);
         // The documented public latest link provides a stable tag. It does not provide asset metadata.
         var url = new Uri($"https://github.com/{repo}/releases/latest");
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
@@ -22,7 +36,7 @@ public sealed partial class GitHubClient
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
+            using var response = await Traffic.Send(scanHttp, request, deadline.Token, ct).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
             {
                 var now = DateTimeOffset.UtcNow;
@@ -33,14 +47,7 @@ public sealed partial class GitHubClient
 
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)
                 || response.Headers.Location is not {} location) return null;
-            var release = location.IsAbsoluteUri ? location : new Uri(url, location);
-            var prefix = $"/{repo}/releases/tag/";
-            if (!PublicReleasePage.GitHubUrl(release) || !release.AbsolutePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
-            var tag = Uri.UnescapeDataString(release.AbsolutePath[prefix.Length..]);
-            var number = InstallerVersionRules.VersionFromTag(tag);
-            if (!ReleaseRules.ValidTag(tag) || Rules.CompareVersions(number, number) != 0) return null;
-            var details = await ReadPublicRelease(repo, tag, release, ct).ConfigureAwait(false);
-            return new(tag, release.AbsoluteUri, retryAt, details);
+            return location.IsAbsoluteUri ? location : new Uri(url, location);
         }
         catch (HttpRequestException) { return null; }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
@@ -76,7 +83,8 @@ public sealed partial class GitHubClient
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Accept.ParseAdd("text/html");
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var slot=await Traffic.Enter(ct);
+            using var response = await Traffic.Send(scanHttp, request, ct, ct).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
             {
                 var now = DateTimeOffset.UtcNow;
